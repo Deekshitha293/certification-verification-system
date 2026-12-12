@@ -46,7 +46,7 @@ def run_jobs(app):
 def test_index_and_security_headers(client):
     r = client.get("/")
     assert r.status_code == 200
-    assert b"Form responses sheet" in r.data
+    assert b"New batch" in r.data and b"Pending reviews" in r.data
     assert "default-src 'self'" in r.headers["Content-Security-Policy"]
     assert r.headers["X-Frame-Options"] == "DENY"
     assert r.headers["Cache-Control"] == "no-store"
@@ -142,7 +142,10 @@ def test_delete_batch_removes_files(app, client, tmp_path):
         "certificate": (io.BytesIO(udemy_certificate()), "c.jpg")}, content_type="multipart/form-data"))
     run_jobs(app)
     assert (tmp_path / "uploads" / job).is_dir()
-    client.post(f"/jobs/{job}/delete")
+    assert b"cannot be undone" in client.get(f"/jobs/{job}/delete").data
+    client.post(f"/jobs/{job}/delete", data={"what": "all"})  # no confirmation tick: nothing happens
+    assert (tmp_path / "uploads" / job).is_dir()
+    client.post(f"/jobs/{job}/delete", data={"what": "all", "confirm": "1"})
     assert not (tmp_path / "uploads" / job).exists()
     assert client.get(f"/jobs/{job}").status_code == 404
 

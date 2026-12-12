@@ -31,6 +31,8 @@ FETCH_ALLOWLIST = {
     "coursera.org",
     "coursera_assets.s3.amazonaws.com",
     "d3njjcbhbojbot.cloudfront.net",
+    "nptel.ac.in",  # NPTEL e-certificates (QR code targets); rate limited in platforms/nptel.py
+    "swayam.gov.in",
     "drive.google.com",
     "drive.usercontent.google.com",
     "docs.google.com",

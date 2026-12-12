@@ -21,3 +21,5 @@ class Lookup:
     detail: str = ""
     image: np.ndarray | None = None  # official certificate image, when available
     page_text: str = ""  # official page text, for name searches
+    file_sha256: str = ""  # sha256 of the official file, when the issuer served a file
+    kind: str = ""  # "image" | "document" | "page"

@@ -68,7 +68,6 @@ def build_config(overrides: dict | None = None) -> dict:
         "STORAGE_DIR": os.environ.get("STORAGE_DIR", str(data_dir / "uploads")),
         "LOG_DIR": os.environ.get("LOG_DIR", str(data_dir / "logs")),
         "KEEP_UPLOADED_FILES": _bool("KEEP_UPLOADED_FILES", True),
-        "RETENTION_DAYS": _int("RETENTION_DAYS", 90),
         # Flask / sessions
         "MAX_CONTENT_LENGTH": _int("MAX_UPLOAD_MB", 100) * 1024 * 1024,
         "SESSION_COOKIE_HTTPONLY": True,

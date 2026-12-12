@@ -21,11 +21,11 @@ import numpy as np
 from rapidfuzz import fuzz
 
 from . import links as L
-from .extract import PRINTED_OCR, Extracted, ExtractError, extract
+from .extract import PRINTED_OCR, Extracted, ExtractError, extract, hash_distance, image_hash
 from .models import FAIL, FAKE, GENUINE, INFO, PASS, REVIEW, WARN, Record, Result, Submission
 from .names import MATCH, MISMATCH, PARTIAL, best_line_similarity, compare_names, normalize
 from .net import Fetcher, FetchError
-from .platforms import FOUND, NOT_FOUND, Lookup, coursera, udemy
+from .platforms import FOUND, NOT_FOUND, Lookup, coursera, nptel, udemy
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +37,18 @@ EDITING_TOOLS = (
 )
 # Warnings that stop mattering once the issuer has confirmed the content.
 _SOFT_WARNINGS = {"EDITED_WITH", "TEXT_LAYER", "VISUAL_DIFF", "ID_MISMATCH", "UNKNOWN_LINK"}
+# Platforms whose official answer is a web page we parse heuristically: until the
+# parser is validated with real certificates, its findings never decide alone.
+_PAGE_PARSED = {"coursera"}
+# Conclusions drawn from a parsed page that are downgraded for unvalidated platforms.
+_PARSED_FAILS = {"OWNER_MISMATCH", "NAME_EDITED", "COURSE_EDITED"}
+UNVALIDATED_MESSAGE = {
+    "coursera": "Coursera verification currently requires manual review when the official page cannot be "
+                "checked automatically. Automatic reading of Coursera's page has not yet been validated with "
+                "real certificates, so open the verification link and confirm the name and course.",
+}
+# How close two page hashes must be before the pages are compared pixel by pixel.
+IMAGE_HASH_CANDIDATE = 12
 
 @dataclass
 class Context:
@@ -83,6 +95,8 @@ def _platform_from_text(text: str) -> str:
         return "udemy"
     if "coursera" in low:
         return "coursera"
+    if nptel.looks_like_nptel(text or ""):
+        return "nptel"
     return ""
 
 
@@ -179,6 +193,14 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
                 r.add(INFO, "NOTE", note)
             found_links.extend(ex.urls)
             _check_metadata(ex, r)
+            r.technical["file_sha256"] = ex.sha256
+            if ex.images:
+                r.technical["image_hash"] = image_hash(ex.images[0])
+            qr = [u for u, where in ex.urls if where == "QR code"]
+            if qr:
+                r.technical["qr_targets"] = qr
+            r.technical["text_source"] = "PDF text layer" if len(ex.text_layer) >= 40 else (
+                "OCR" if ex.ocr_text else "none")
 
     text = ex.text if ex else ""
     text_platform = _platform_from_text(text)
@@ -199,9 +221,14 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
     platform = next((c.platform for c in candidates if c.cid), "") or next(
         (c.platform for c in candidates), "") or text_platform
     r.platform = _platform_name(platform) if platform else ""
+    r.platform_key = platform
     if ex and platform == "udemy" and ex.kind == "pdf" and len(ex.text_layer) > 40:
         r.add(WARN, "TEXT_LAYER", "Genuine Udemy PDFs contain only a picture, but this PDF has typed, "
                                   "editable text: typical of a certificate re-created in an editor.")
+
+    if platform == "nptel":
+        _verify_nptel(ex, sub, ctx, r, [c for c in candidates if c.platform == "nptel"], artifacts)
+        return
 
     ids = [c for c in candidates if c.cid and c.platform == platform]
     if not platform:
@@ -229,6 +256,14 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
 
     lookup = _lookup(ctx, platform, chosen)
     r.verification_url = lookup.url or chosen.url
+    _record_lookup(r, lookup)
+    validated = L.PLATFORMS[platform].validated
+    if lookup.status == NOT_FOUND and not validated:
+        r.add(WARN, "NOT_FOUND_UNVALIDATED", f"{_platform_name(platform)} answered 'not found' for {chosen.cid}. "
+                                             "This is not treated as proof because the automatic "
+                                             f"{_platform_name(platform)} check has not been validated yet: "
+                                             "open the link to check.")
+        return
     if lookup.status == NOT_FOUND:
         if chosen.exact:
             r.add(FAIL, "NOT_FOUND", f"{_platform_name(platform)} has no certificate with id {chosen.cid}. "
@@ -239,11 +274,121 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
         return
     if lookup.status != FOUND:
         r.add(WARN, "UNAVAILABLE", f"{lookup.detail} Open the verification link to check manually.")
+        if platform in UNVALIDATED_MESSAGE:
+            r.add(WARN, "UNVALIDATED", UNVALIDATED_MESSAGE[platform])
         return
 
     if lookup.image is not None:
         artifacts["official_image"] = lookup.image
     _compare_with_official(platform, lookup, ex, sub, ctx, r, chosen)
+    if platform in _PAGE_PARSED and not validated:
+        _apply_unvalidated_policy(platform, r)
+
+
+def _record_lookup(r: Result, lookup: Lookup) -> None:
+    r.technical["issuer_response"] = {"status": lookup.status, "detail": lookup.detail, "url": lookup.url,
+                                      "kind": lookup.kind}
+
+
+def _apply_unvalidated_policy(platform: str, r: Result) -> None:
+    for f in r.findings:
+        if f.level == FAIL and f.code in _PARSED_FAILS:
+            f.level = WARN
+            f.message += " (Read automatically from the official page; please confirm by opening the link.)"
+    r.add(WARN, "UNVALIDATED", UNVALIDATED_MESSAGE.get(platform, "Automatic checking for this platform has not "
+                                                                 "been validated yet: confirm manually."))
+
+
+# ---------------------------------------------------------------- NPTEL / SWAYAM
+
+def _verify_nptel(ex: Extracted | None, sub: Submission, ctx: Context, r: Result,
+                  links: list[_Candidate], artifacts: dict) -> None:
+    text = ex.text if ex else ""
+    exact_text = bool(ex and len(ex.text_layer) >= 40)
+    printed = nptel.find_rolls(text)
+    on_cert = nptel.parse_text(text)
+    if ex:
+        r.on_certificate = on_cert
+    roll = printed[0] if printed else ""
+    submitted_roll = nptel.normalize_roll(sub.roll_number)
+    code = nptel.course_code(text)
+    r.certificate_id = roll or next((c.cid for c in links if c.cid), "") or submitted_roll
+    if code:
+        r.technical["nptel_course_code"] = code
+    if nptel.score(text):
+        r.technical["nptel_score"] = nptel.score(text) + "%"
+
+    if len(printed) > 1:
+        r.add(WARN, "ID_CONFLICT", f"The certificate shows more than one NPTEL roll number ({', '.join(printed)}).")
+    if roll and code and nptel.roll_matches_course(roll, code) is False:
+        r.add(WARN, "NPTEL_CODE_MISMATCH", f"The roll number {roll} does not belong to the course code {code} "
+                                           "printed on the certificate. Check it manually.")
+    if roll and submitted_roll and submitted_roll != roll:
+        r.add(WARN, "ROLL_MISMATCH", f"The student entered roll number {submitted_roll}, but the certificate "
+                                     f"shows {roll}.")
+
+    specific = [c for c in links if nptel.is_certificate_link(c.url)]
+    for c in links:
+        if c not in specific:
+            r.add(INFO, "NPTEL_GENERAL_LINK", f"General NPTEL link ({c.url}); it does not point to one certificate.")
+    if not specific:
+        r.verification_url = "https://nptel.ac.in/noc"
+        r.add(WARN, "NPTEL_MANUAL", "No link to this specific certificate on NPTEL's website was found "
+                                    f"(roll number: {roll or 'not found'}). {nptel.MANUAL_HELP}")
+        return
+
+    chosen = next((c for c in specific if c.where == "QR code"), specific[0])
+    other_ids = {c.cid for c in specific if c.cid}
+    if roll and other_ids and roll not in other_ids:
+        r.add(WARN, "ID_CONFLICT", f"The certificate's link/QR code refers to {', '.join(sorted(other_ids))}, "
+                                   f"but the certificate shows roll number {roll}.")
+    r.verification_url = chosen.url
+    if not ctx.fetcher.enabled:
+        r.add(WARN, "UNAVAILABLE", f"Online checks are switched off. {nptel.MANUAL_HELP}")
+        return
+    lookup = ctx.cached(("nptel", chosen.url), lambda: nptel.lookup(ctx.fetcher, chosen.url))
+    _record_lookup(r, lookup)
+    if lookup.status == NOT_FOUND:
+        r.add(WARN, "NOT_FOUND_UNVALIDATED", "NPTEL answered 'not found' for this certificate's link. The link may "
+                                             "have been altered, but NPTEL also moves old files, so this is not "
+                                             f"proof of forgery. Ask the student for the original e-certificate. "
+                                             f"{nptel.MANUAL_HELP}")
+        return
+    if lookup.status != FOUND:
+        r.add(WARN, "UNAVAILABLE", f"{lookup.detail} {nptel.MANUAL_HELP}")
+        return
+
+    official = lookup.record
+    official_rolls = nptel.find_rolls(lookup.page_text)
+    if official_rolls:
+        r.technical["official_id"] = official_rolls[0]
+    if lookup.image is not None:
+        artifacts["official_image"] = lookup.image
+    r.official = official
+    issued = f" (issued to {official.name}" + (f" for '{official.course}'" if official.course else "") + ")" \
+        if official.name else ""
+    r.add(PASS, "OFFICIAL_FOUND", f"NPTEL's website returned this certificate{issued}.")
+    r.add(INFO, "NPTEL_METHOD", "Checked against the certificate file served by nptel.ac.in for the certificate's "
+                                "own QR code / link.")
+    if not official.name:
+        r.add(WARN, "OFFICIAL_NAME_UNREAD", "The name on NPTEL's copy could not be read automatically. "
+                                            "Open the verification link to confirm it.")
+
+    if roll and official_rolls:
+        if roll in official_rolls:
+            r.add(PASS, "ROLL_MATCH", f"The roll number {roll} matches NPTEL's copy.")
+        elif exact_text:
+            r.add(FAIL, "ROLL_EDITED", f"The certificate shows roll number {roll}, but NPTEL's copy for its link "
+                                       f"shows {official_rolls[0]}. The link belongs to a different certificate.")
+        else:
+            r.add(WARN, "ROLL_UNCLEAR", f"The roll number read from the image ({roll}) differs from NPTEL's "
+                                        f"copy ({official_rolls[0]}); it may be misread.")
+
+    if ex is not None and lookup.file_sha256 and lookup.file_sha256 == ex.sha256:
+        r.add(PASS, "SAME_FILE", "The uploaded file is exactly NPTEL's original file.")
+    if ex is not None:
+        _compare_file_content("nptel", official, on_cert, ex, lookup, ctx, r, chosen)
+    _check_owner("nptel", official, sub, r)
 
 
 def _download_cloud_file(ctx: Context, info: L.LinkInfo, r: Result) -> tuple[bytes | None, str]:
@@ -371,6 +516,16 @@ def _compare_with_official(platform: str, lookup: Lookup, ex: Extracted | None, 
         r.on_certificate = on_cert
         _compare_file_content(platform, official, on_cert, ex, lookup, ctx, r, chosen)
 
+    _check_owner(platform, official, sub, r)
+
+    if sub.claimed_course and official.course and \
+            fuzz.token_set_ratio(normalize(sub.claimed_course), normalize(official.course)) < 50:
+        r.add(WARN, "COURSE_CLAIM", f"The student said the course is '{sub.claimed_course}', but the "
+                                    f"certificate is for '{official.course}'.")
+
+
+def _check_owner(platform: str, official: Record, sub: Submission, r: Result) -> None:
+    name = _platform_name(platform)
     if sub.student_name and official.name:
         verdict = compare_names(sub.student_name, official.name)
         source = "file name" if sub.name_from_filename else "submitted"
@@ -390,11 +545,6 @@ def _compare_with_official(platform: str, lookup: Lookup, ex: Extracted | None, 
         r.add(INFO, "NO_STUDENT_NAME", f"No student name was given, so ownership was not checked. "
                                        f"Issued to: {official.name}.")
 
-    if sub.claimed_course and official.course and \
-            fuzz.token_set_ratio(normalize(sub.claimed_course), normalize(official.course)) < 50:
-        r.add(WARN, "COURSE_CLAIM", f"The student said the course is '{sub.claimed_course}', but the "
-                                    f"certificate is for '{official.course}'.")
-
 
 def _compare_file_content(platform: str, official: Record, on_cert: Record, ex: Extracted,
                           lookup: Lookup, ctx: Context, r: Result, chosen: _Candidate) -> None:
@@ -402,6 +552,7 @@ def _compare_file_content(platform: str, official: Record, on_cert: Record, ex: 
     if official.name:
         sim = best_line_similarity(official.name, text)
         cert_vs_official = compare_names(on_cert.name, official.name) if on_cert.name else None
+        r.technical["name_similarity"] = round(sim)
         if sim >= 85 or cert_vs_official == MATCH:
             r.add(PASS, "NAME_ON_CERT", "The name on the uploaded certificate matches the official record.")
         elif cert_vs_official == MISMATCH:
@@ -422,6 +573,7 @@ def _compare_file_content(platform: str, official: Record, on_cert: Record, ex: 
 
     if lookup.image is not None and ex.images:
         state, areas = visual_compare(lookup.image, ex.images[0], platform)
+        r.technical["visual_comparison"] = state + (f" ({', '.join(areas)})" if areas else "")
         if state == "identical":
             r.add(PASS, "VISUAL_MATCH", "The uploaded certificate looks identical to the official copy.")
         elif state == "different":
@@ -464,35 +616,122 @@ def decide(r: Result) -> None:
         r.summary = warns[0].message if warns else "Could not be confirmed automatically."
 
 
+DUP_SAME_STUDENT = "Duplicate submission"
+DUP_SHARED = "Possible shared certificate"
+DUP_UNCLEAR = "Needs review"
+
+
+def _same_person(a: str, b: str) -> bool | None:
+    if not a or not b:
+        return None
+    return compare_names(a, b) != MISMATCH
+
+
+def _ids_conflict(a: dict, b: dict) -> bool:
+    return bool(a.get("cert_id") and b.get("cert_id") and
+                (a.get("platform"), a.get("cert_id")) != (b.get("platform"), b.get("cert_id")))
+
+
 def finalize_batch(results: list[Result],
-                   history: Callable[[str, str], list[dict]] | None = None) -> None:
-    """Cross-checks that need the whole batch: the same certificate submitted twice."""
-    groups: dict[tuple[str, str], list[Result]] = {}
+                   history: Callable[[str, str], list[dict]] | None = None,
+                   earlier: list[dict] | None = None,
+                   images_match: Callable[[tuple[str, int], tuple[str, int]], bool] | None = None,
+                   job_id: str = "") -> None:
+    """Batch-level checks: the same certificate submitted more than once.
+
+    Matches on (1) the same certificate id, (2) a byte-identical file, or
+    (3) a visually identical page (PDF vs JPG/PNG, renamed files) confirmed by a
+    pixel comparison. Earlier batches are included via `history` (certificate
+    ids) and `earlier` (file fingerprints). A duplicate alone never makes a
+    certificate "Fake"; only a confirmed identity conflict (the issuer names a
+    different student) does, and that is decided by the ownership check.
+    """
+    refs = {id(r): (job_id, r.index) for r in results}
+    entries = [dict(ref=refs[id(r)], student_name=r.student_name, source=r.source, platform=r.platform,
+                    cert_id=r.certificate_id, sha=r.technical.get("file_sha256", ""),
+                    ihash=r.technical.get("image_hash", ""), at="", batch="this batch", current=True, result=r)
+               for r in results]
+    for prev in earlier or []:
+        entries.append(dict(ref=(prev["job_id"], prev.get("idx")), student_name=prev.get("student_name") or "",
+                            source=prev.get("source") or "", platform=prev.get("platform") or "",
+                            cert_id=prev.get("cert_id") or "", sha=prev.get("file_sha256") or "",
+                            ihash=prev.get("image_hash") or "", at=(prev.get("created_at") or "")[:10],
+                            batch=prev.get("title") or "an earlier batch", current=False, result=None))
+    if history:  # earlier batches that only recorded a certificate id
+        seen_refs = {e["ref"] for e in entries}
+        for r in results:
+            if r.certificate_id:
+                for prev in history(r.platform, r.certificate_id):
+                    ref = (prev["job_id"], prev.get("idx"))
+                    if ref in seen_refs:
+                        continue
+                    seen_refs.add(ref)
+                    entries.append(dict(ref=ref, student_name=prev.get("student_name") or "",
+                                        source=prev.get("source") or "", platform=r.platform,
+                                        cert_id=r.certificate_id, sha="", ihash="",
+                                        at=(prev.get("created_at") or "")[:10], batch="an earlier batch",
+                                        current=False, result=None))
+
+    def match_reasons(a: dict, b: dict) -> list[str]:
+        reasons = []
+        if a["cert_id"] and not _ids_conflict(a, b) and a["cert_id"] == b["cert_id"]:
+            reasons.append("same certificate ID")
+        if a["sha"] and a["sha"] == b["sha"]:
+            reasons.append("identical file")
+        elif (a["ihash"] and b["ihash"] and not _ids_conflict(a, b)
+                and hash_distance(a["ihash"], b["ihash"]) <= IMAGE_HASH_CANDIDATE
+                and images_match is not None and a["ref"][1] is not None and b["ref"][1] is not None
+                and images_match(a["ref"], b["ref"])):
+            reasons.append("visually identical certificate")
+        return reasons
+
     for r in results:
-        if r.certificate_id:
-            groups.setdefault((r.platform, r.certificate_id), []).append(r)
-    for (platform, cid), items in groups.items():
-        if len(items) > 1:
-            for r in items:
-                others = [o for o in items if o is not r]
-                described = ", ".join(f"{o.source}" + (f" ({o.student_name})" if o.student_name else "")
-                                      for o in others)
-                different_people = any(o.student_name and r.student_name and
-                                       compare_names(o.student_name, r.student_name) == MISMATCH for o in others)
-                if different_people and not _owner_confirmed(r):
-                    r.add(WARN, "DUPLICATE",
-                          f"The same certificate was also submitted by another student: {described}.")
-                else:
-                    r.add(INFO, "DUPLICATE", f"The same certificate also appears in: {described}.")
-        if history:
-            for r in items:
-                for prev in history(platform, cid):
-                    if prev.get("student_name") and r.student_name and \
-                            compare_names(prev["student_name"], r.student_name) == MISMATCH:
-                        msg = (f"This certificate was submitted earlier by '{prev['student_name']}' "
-                               f"(batch of {prev.get('created_at', '')[:10]}).")
-                        r.add(INFO if _owner_confirmed(r) else WARN, "SEEN_BEFORE", msg)
-                        break
+        me = next(e for e in entries if e["result"] is r)
+        matches: list[tuple[dict, str]] = []
+        for other in entries:
+            if other is me:
+                continue
+            found = match_reasons(me, other)
+            if found:
+                matches.append((other, ", ".join(found)))
+        if not matches:
+            continue
+        same = [_same_person(me["student_name"], o["student_name"]) for o, _ in matches]
+        if any(v is False for v in same):
+            category = DUP_SHARED
+        elif all(v is True for v in same):
+            category = DUP_SAME_STUDENT
+        else:
+            category = DUP_UNCLEAR
+        reasons = sorted({part for _, reason in matches for part in reason.split(", ")})
+        submissions = [me, *[o for o, _ in matches]]
+        submissions.sort(key=lambda e: (e["current"], e["at"], e["ref"][1] if e["ref"][1] is not None else 0))
+        r.duplicates = [{
+            "category": category,
+            "reason": ", ".join(reasons),
+            "submissions": [{"job_id": e["ref"][0], "idx": e["ref"][1], "student_name": e["student_name"],
+                             "source": e["source"], "batch": e["batch"], "at": e["at"], "this": e is me,
+                             "first": i == 0} for i, e in enumerate(submissions)],
+        }]
+        others = [o for o, _ in matches]
+        described = ", ".join(f"{o['source']}" + (f" ({o['student_name']})" if o["student_name"] else "")
+                              + ("" if o["current"] else f" in {o['batch']}" + (f" on {o['at']}" if o["at"] else ""))
+                              for o in others[:5])
+        earlier_only = all(not o["current"] for o in others)
+        code = "SEEN_BEFORE" if earlier_only else "DUPLICATE"
+        if category == DUP_SAME_STUDENT:
+            r.add(INFO, code, f"Duplicate submission ({', '.join(reasons)}): the same student also submitted "
+                              f"this certificate as {described}.")
+        elif category == DUP_SHARED:
+            level = INFO if _owner_confirmed(r) else WARN
+            note = " The issuer confirms it belongs to this student." if level == INFO else \
+                " Check who the certificate really belongs to."
+            r.add(level, code, f"Possible shared certificate ({', '.join(reasons)}): also submitted by another "
+                               f"student: {described}.{note}")
+        else:
+            r.add(INFO if _owner_confirmed(r) else WARN, code,
+                  f"The same certificate ({', '.join(reasons)}) also appears as {described}; the student name is "
+                  "missing on one of them, so check whether they are the same person.")
     for r in results:
         decide(r)
 

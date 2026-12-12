@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Backup &amp; restore · Certificate Verifier{% endblock %}
+{% block content %}
+<h1>Backup &amp; restore</h1>
+{% if not supported %}
+<div class="alert alert-error">Backups from this screen work with the built-in SQLite database. You are using another database: back it up with its own tools.</div>
+{% else %}
+<div class="grid2">
+  <form class="card" method="post" action="{{ url_for('admin.backup_create') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Create backup</h2>
+    <p class="small">Downloads one ZIP file with all accounts, batches, results, teacher decisions, settings and the logo. Keep it somewhere safe (e.g. a pen drive): it contains student data.</p>
+    <label class="inline-check"><input type="checkbox" name="include_files" value="1"> also include uploaded certificate files (bigger)</label>
+    <div class="actions spaced"><button class="btn primary" type="submit">⬇ Create backup</button></div>
+    <p class="small muted">Nothing is uploaded anywhere. Data folder on this computer: <code>{{ data_dir }}</code></p>
+  </form>
+  <form class="card" method="post" action="{{ url_for('admin.backup_restore') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Restore backup</h2>
+    <p class="small"><strong>Replaces all current data</strong> with the backup. The file is checked completely first (checksums, database integrity, version, an administrator account); if anything is wrong, nothing changes. A copy of the current data is saved in <code>data/backups</code> before restoring.</p>
+    <label class="drop" data-drop><input type="file" name="backup" accept=".zip" required><span class="drop-text">Choose the backup .zip</span><span class="drop-files"></span></label>
+    <label class="inline-check"><input type="checkbox" name="confirm" value="1" required> I understand the current data will be replaced.</label>
+    <div class="actions spaced"><button class="btn danger" type="submit">Restore backup</button></div>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,95 +1,165 @@
 {% extends "base.html" %}
-{% block title %}{{ r.student_name or r.source }} · Certificate Verification{% endblock %}
+{% block title %}{{ r.student_name or r.source }} · Certificate Verifier{% endblock %}
+{% macro marked(a, b) -%}
+  {%- for word, changed in highlight(a, b) -%}{% if changed %}<mark>{{ word }}</mark>{% else %}{{ word }}{% endif %} {% endfor -%}
+{%- endmacro %}
 {% block content %}
-<div class="itemnav">
-  <a href="{{ url_for('main.job_page', job_id=job.id) }}">← All results</a>
+{% set o = r.official or {} %}
+{% set oc = r.on_certificate or {} %}
+<div class="itemnav" id="review-nav"
+     data-prev="{{ url_for('main.item_page', job_id=job.id, idx=nav.prev) if nav.prev is not none else '' }}"
+     data-next="{{ url_for('main.item_page', job_id=job.id, idx=nav.next) if nav.next is not none else '' }}">
+  <a href="{{ url_for('main.job_page', job_id=job.id) }}">← {{ job.title }}</a>
   <span>
-    {% if prev_idx is not none %}<a href="{{ url_for('main.item_page', job_id=job.id, idx=prev_idx) }}">‹ Previous</a>{% endif %}
-    <span class="muted">{{ r.index + 1 }} of {{ job.total }}</span>
-    {% if next_idx is not none %}<a href="{{ url_for('main.item_page', job_id=job.id, idx=next_idx) }}">Next ›</a>{% endif %}
+    {% if nav.prev is not none %}<a href="{{ url_for('main.item_page', job_id=job.id, idx=nav.prev) }}">‹ Previous <kbd>P</kbd></a>{% endif %}
+    <span class="muted">{{ nav.position }} of {{ nav.count }}</span>
+    {% if nav.next is not none %}<a href="{{ url_for('main.item_page', job_id=job.id, idx=nav.next) }}">Next <kbd>N</kbd> ›</a>{% endif %}
+    {% if nav.next_pending is not none and nav.next_pending != nav.next %}<a href="{{ url_for('main.item_page', job_id=job.id, idx=nav.next_pending) }}">Next pending »</a>{% endif %}
   </span>
 </div>
+{% if job.is_demo %}<div class="alert alert-message">DEMO – synthetic student and certificate, not real.</div>{% endif %}
 
 {% if not r.checked %}
   <div class="verdict REVIEW"><div class="verdict-label">Checking…</div><p>This certificate is still being checked. Refresh in a moment.</p></div>
 {% else %}
 <div class="verdict {{ r.status }}">
-  <div class="verdict-label">{{ labels[r.status] }}{% if r.review_status %} <span class="small">(decided by {{ r.reviewed_by or 'a teacher' }})</span>{% endif %}</div>
+  <div class="verdict-label">{{ labels[r.status] }}{% if r.review_status %} <span class="small">(teacher decision by {{ r.reviewed_by or 'a teacher' }})</span>{% endif %}</div>
   <p>{{ r.summary }}</p>
   {% if r.review_status %}<p class="small">Automatic result: {{ r.auto_label }}{% if r.review_note %} · Teacher's note: {{ r.review_note }}{% endif %}</p>{% endif %}
 </div>
 {% endif %}
 
-{% if r.has_file or r.has_official %}
 <section class="card">
-  <h2>Compare</h2>
   <div class="compare">
     <figure>
-      <figcaption>Uploaded by the student</figcaption>
-      {% if r.has_file %}<img src="{{ url_for('main.item_preview', job_id=job.id, idx=r.index) }}" alt="Uploaded certificate">
+      <figcaption>Student submission</figcaption>
+      {% if r.has_file %}<img src="{{ url_for('main.item_preview', job_id=job.id, idx=r.index) }}" alt="Certificate uploaded by the student">
         <a class="small" href="{{ url_for('main.item_original', job_id=job.id, idx=r.index) }}">Download original file</a>
-      {% else %}<p class="muted">No file uploaded (link only).</p>{% endif %}
+      {% elif r.file_name %}<p class="muted">The uploaded file was deleted (retention setting).</p>
+      {% else %}<p class="muted">No file: the student submitted a link only.</p>{% endif %}
+      {% if r.input_link %}<p class="small break">Submitted link: {{ r.input_link }}</p>{% endif %}
     </figure>
     <figure>
-      <figcaption>Official copy from {{ r.platform or 'the issuer' }}</figcaption>
-      {% if r.has_official %}<img src="{{ url_for('main.item_official', job_id=job.id, idx=r.index) }}" alt="Official certificate">
-      {% else %}<p class="muted">No official image available for this platform. Use “Open official record”.</p>{% endif %}
+      <figcaption>Official certificate / data{% if r.platform %} from {{ r.platform }}{% endif %}</figcaption>
+      {% if r.has_official %}<img src="{{ url_for('main.item_official', job_id=job.id, idx=r.index) }}" alt="Official certificate from the issuer">
+      {% elif o.name %}<dl class="kv"><dt>Issued to</dt><dd>{{ o.name }}</dd>{% if o.course %}<dt>Course</dt><dd>{{ o.course }}</dd>{% endif %}{% if o.date %}<dt>Date</dt><dd>{{ o.date }}</dd>{% endif %}</dl>
+      {% else %}<p class="muted">No official copy could be fetched automatically.</p>{% endif %}
+      {% if r.verification_url and r.verification_url.startswith('https://') %}
+        <a class="btn small" href="{{ r.verification_url }}" target="_blank" rel="noopener noreferrer">Open official record ↗</a>{% endif %}
     </figure>
   </div>
 </section>
-{% endif %}
 
-<div class="grid2">
-  <section class="card">
-    <h2>Details</h2>
+{% if r.checked %}
+<div class="grid3 evidence">
+  <section class="card ev {{ 'ev-ok' if o.name else 'ev-none' }}">
+    <h2>{{ 'Official certificate found' if o.name or r.findings|selectattr('code', 'equalto', 'OFFICIAL_FOUND')|list else 'Official certificate not confirmed' }}</h2>
     <dl class="kv">
-      {% set o = r.official or {} %}
-      {% for k, v in [('Student name', r.student_name), ('Roll number', r.roll_number), ('Email', r.student_email),
-                      ('Source', r.source), ('File', r.file_name), ('Platform', r.platform), ('Certificate ID', r.certificate_id),
-                      ('Issued to (official)', o.name), ('Course (official)', o.course), ('Completion date', o.date)] if v %}
-        <dt>{{ k }}</dt><dd>{{ v }}</dd>
-      {% endfor %}
-      {% if r.on_certificate and r.on_certificate.name %}<dt>Name printed on upload</dt><dd>{{ r.on_certificate.name }}</dd>{% endif %}
-      {% if r.input_link %}<dt>Submitted link</dt><dd class="break">{{ r.input_link }}</dd>{% endif %}
+      <dt>Name</dt><dd>{{ o.name or '—' }}</dd>
+      <dt>Course</dt><dd>{{ o.course or '—' }}</dd>
+      <dt>Certificate ID</dt><dd class="break">{{ r.technical.official_id or r.certificate_id or '—' }}</dd>
+      {% if o.date %}<dt>Date</dt><dd>{{ o.date }}</dd>{% endif %}
     </dl>
-    <div class="actions">
-      {% if r.verification_url and r.verification_url.startswith('https://') %}
-        <a class="btn primary" href="{{ r.verification_url }}" target="_blank" rel="noopener noreferrer">Open official record ↗</a>
-      {% endif %}
-      {% if r.checked %}<a class="btn" href="{{ url_for('main.item_report', job_id=job.id, idx=r.index) }}">⬇ PDF for this student</a>{% endif %}
-      <form method="post" action="{{ url_for('main.item_recheck', job_id=job.id, idx=r.index) }}" class="inline">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn" type="submit">↻ Check again</button>
-      </form>
-    </div>
   </section>
-  <section class="card">
-    <h2>Checks performed</h2>
-    <ul class="findings">
-      {% for f in r.findings %}
-        <li class="f-{{ f.level }}"><span class="flevel">{{ {'pass': 'OK', 'fail': 'Fake', 'review': 'Check', 'info': 'Note'}[f.level] }}</span> {{ f.message }}</li>
-      {% else %}
-        <li class="muted">No checks recorded yet.</li>
-      {% endfor %}
-    </ul>
+  <section class="card ev">
+    <h2>Student submission</h2>
+    <dl class="kv">
+      <dt>Expected name</dt><dd>{{ r.student_name or '—' }}</dd>
+      {% if r.roll_number %}<dt>Roll number</dt><dd>{{ r.roll_number }}</dd>{% endif %}
+      <dt>Name on certificate</dt><dd>{{ oc.name or '—' }}</dd>
+      <dt>ID submitted</dt><dd class="break">{{ r.certificate_id or '—' }}</dd>
+    </dl>
+  </section>
+  <section class="card ev ev-{{ r.status }}">
+    <h2>Result</h2>
+    <p>{{ r.summary }}</p>
+    {% set why = r.findings|selectattr('level', 'in', ['fail', 'review'])|rejectattr('message', 'equalto', r.summary)|list %}
+    {% if why %}<ul class="small why">{% for f in why %}<li>{{ f.message }}</li>{% endfor %}</ul>{% endif %}
   </section>
 </div>
 
-{% if r.checked %}
 <section class="card">
-  <h2>Teacher decision</h2>
+  <h2>Comparison</h2>
+  <table class="cmp">
+    <thead><tr><th></th><th>Student submission</th><th>Official record</th></tr></thead>
+    <tbody>
+      <tr><th>Student (expected)</th><td>{{ marked(r.student_name, o.name) if o.name else (r.student_name or '—') }}</td><td>{{ o.name or '—' }}</td></tr>
+      <tr><th>Name printed on certificate</th><td>{{ marked(oc.name, o.name) if (oc.name and o.name) else (oc.name or '—') }}</td><td>{{ o.name or '—' }}</td></tr>
+      <tr><th>Course</th><td>{{ marked(oc.course, o.course) if (oc.course and o.course) else (oc.course or '—') }}</td><td>{{ o.course or '—' }}</td></tr>
+      <tr><th>Certificate ID</th><td class="break">{% if r.technical.official_id and r.technical.official_id != r.certificate_id %}<mark>{{ r.certificate_id }}</mark>{% else %}{{ r.certificate_id or '—' }}{% endif %}</td><td class="break">{{ (r.technical.official_id or r.certificate_id) if o.name else '—' }}</td></tr>
+      {% if r.technical.name_similarity is defined %}<tr><th>Name match score</th><td colspan="2">{{ r.technical.name_similarity }}%</td></tr>{% endif %}
+      <tr><th>Automatic result</th><td colspan="2"><span class="badge {{ r.auto_status }}">{{ r.auto_label }}</span></td></tr>
+    </tbody>
+  </table>
+  <p class="small muted">Highlighted words differ from the official record.</p>
+</section>
+
+{% if r.duplicates %}
+<section class="card dup">
+  {% for d in r.duplicates %}
+  <h2>{{ d.category }}</h2>
+  <p class="small muted">Matched by: {{ d.reason }}</p>
+  <table class="cmp">
+    <thead><tr><th></th><th>Student</th><th>Source</th><th>Batch</th></tr></thead>
+    <tbody>{% for s in d.submissions %}
+      <tr{% if s.this %} class="this"{% endif %}><td>{{ 'First submission' if s.first else 'Later submission' }}{% if s.this %} (this one){% endif %}</td>
+        <td>{% if s.idx is not none and s.job_id %}<a href="{{ url_for('main.item_page', job_id=s.job_id, idx=s.idx) }}">{{ s.student_name or '—' }}</a>{% else %}{{ s.student_name or '—' }}{% endif %}</td>
+        <td>{{ s.source }}</td><td>{{ s.batch }}{% if s.at %} ({{ s.at }}){% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endfor %}
+</section>
+{% endif %}
+
+<section class="card" id="decide">
+  <h2>Your decision</h2>
+  {% if locked %}
+    <p class="muted">This batch is finalized, so decisions are locked. Reopen the batch to change them.</p>
+  {% else %}
   <p class="muted small">Your decision replaces the automatic result in reports. Overriding a Genuine/Fake result needs a reason. Everything is recorded in the activity log.</p>
-  <form method="post" action="{{ url_for('main.item_review', job_id=job.id, idx=r.index) }}">
+  <form method="post" action="{{ url_for('main.item_review', job_id=job.id, idx=r.index) }}" id="decision-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <label class="field">Note <span class="muted">(what you checked, e.g. “Opened official link, name matches”)</span>
       <textarea name="note" rows="2" maxlength="2000">{{ r.review_note }}</textarea></label>
     <div class="actions">
-      <button class="btn ok" name="decision" value="GENUINE">✓ Mark genuine</button>
-      <button class="btn danger" name="decision" value="FAKE">✗ Mark fake</button>
+      <button class="btn ok" name="decision" value="GENUINE" data-key="g">✓ Confirm Genuine <kbd>G</kbd></button>
+      <button class="btn danger" name="decision" value="FAKE" data-key="f">✗ Confirm Fake <kbd>F</kbd></button>
+      <button class="btn" name="decision" value="REVIEW" data-key="r">? Keep Needs Review <kbd>R</kbd></button>
       {% if r.review_status %}<button class="btn" name="decision" value="clear">Remove decision</button>{% endif %}
-      <label class="small inline-check"><input type="checkbox" name="go" value="next" checked> go to next certificate</label>
+      <label class="small inline-check"><input type="checkbox" name="go" value="next" checked> then open the next pending certificate</label>
     </div>
   </form>
+  <form method="post" action="{{ url_for('main.item_recheck', job_id=job.id, idx=r.index) }}" class="spaced" id="recheck-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn" type="submit" data-key="c">↻ Check again <kbd>C</kbd></button>
+    <a class="btn" href="{{ url_for('main.item_report', job_id=job.id, idx=r.index) }}">⬇ PDF for this student</a>
+  </form>
+  <p class="small muted">Keyboard: G genuine · F fake · R keep needs review · C check again · P previous · N next (not while typing a note).</p>
+  {% endif %}
 </section>
+
+<details class="card advanced">
+  <summary><strong>Advanced details</strong> <span class="muted small">(technical evidence)</span></summary>
+  <dl class="kv spaced">
+    {% set t = r.technical %}
+    {% if t.file_sha256 %}<dt>File SHA-256</dt><dd class="break mono">{{ t.file_sha256 }}</dd>{% endif %}
+    {% if t.image_hash %}<dt>Page fingerprint</dt><dd class="break mono">{{ t.image_hash }}</dd>{% endif %}
+    {% if t.text_source %}<dt>Text read from</dt><dd>{{ t.text_source }}</dd>{% endif %}
+    {% if t.name_similarity is defined %}<dt>Name similarity</dt><dd>{{ t.name_similarity }}%</dd>{% endif %}
+    {% if t.visual_comparison %}<dt>Picture comparison</dt><dd>{{ t.visual_comparison }}</dd>{% endif %}
+    {% if t.issuer_response %}<dt>Issuer response</dt><dd>{{ t.issuer_response.status }}{% if t.issuer_response.detail %} – {{ t.issuer_response.detail }}{% endif %}{% if t.issuer_response.url %}<br><span class="break small">{{ t.issuer_response.url }}</span>{% endif %}</dd>{% endif %}
+    {% if t.qr_targets %}<dt>QR code target</dt><dd class="break">{{ t.qr_targets|join(', ') }}</dd>{% endif %}
+    {% if t.nptel_course_code %}<dt>NPTEL course code</dt><dd>{{ t.nptel_course_code }}</dd>{% endif %}
+    {% if t.nptel_score %}<dt>NPTEL score</dt><dd>{{ t.nptel_score }}</dd>{% endif %}
+    {% if r.file_name %}<dt>File name</dt><dd>{{ r.file_name }}</dd>{% endif %}
+    <dt>Source</dt><dd>{{ r.source }}</dd>
+  </dl>
+  <h3>All checks</h3>
+  <ul class="findings">
+    {% for f in r.findings %}
+      <li class="f-{{ f.level }}"><span class="flevel">{{ {'pass': 'OK', 'fail': 'Fake', 'review': 'Check', 'info': 'Note'}[f.level] }}</span> {{ f.message }} <span class="muted small">[{{ f.code }}]</span></li>
+    {% else %}<li class="muted">No checks recorded.</li>{% endfor %}
+  </ul>
+</details>
 {% endif %}
 {% endblock %}

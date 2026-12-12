@@ -185,6 +185,11 @@ def name_from_filename(filename: str) -> str:
     return ""
 
 
+def _base(name: str) -> str:
+    """File name without folders; ZIPs made on Windows may use backslashes."""
+    return os.path.basename(name.replace("\\", "/"))
+
+
 def collect_files(uploads: list[tuple[str, bytes]], max_files: int, max_unzipped_bytes: int,
                   max_file_bytes: int) -> tuple[list[Submission], list[str]]:
     subs: list[Submission] = []
@@ -192,7 +197,7 @@ def collect_files(uploads: list[tuple[str, bytes]], max_files: int, max_unzipped
     total_unzipped = 0
 
     def add(name: str, data: bytes) -> None:
-        base = os.path.basename(name)
+        base = _base(name)
         ext = os.path.splitext(base.lower())[1]
         if ext not in SUPPORTED_EXT:
             skipped.append(f"{base}: not a PDF or image")
@@ -214,7 +219,7 @@ def collect_files(uploads: list[tuple[str, bytes]], max_files: int, max_unzipped
                 raise BatchError(f"'{filename}' is not a valid ZIP file.") from exc
             with zf:
                 for item in zf.infolist():
-                    base = os.path.basename(item.filename)
+                    base = _base(item.filename)
                     if item.is_dir() or not base or base.startswith(".") or "__MACOSX" in item.filename:
                         continue
                     total_unzipped += item.file_size

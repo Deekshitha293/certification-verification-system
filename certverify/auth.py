@@ -37,7 +37,7 @@ _DUMMY_HASH = generate_password_hash("not-a-real-password")
 _ip_failures: dict[str, deque] = defaultdict(deque)
 IP_FAILURE_LIMIT = 20
 IP_WINDOW_SECONDS = 15 * 60
-PUBLIC_ENDPOINTS = {"auth.login", "auth.setup", "main.healthz", "static"}
+PUBLIC_ENDPOINTS = {"auth.login", "auth.setup", "main.healthz", "static", "admin.logo"}
 
 
 def db() -> Database:
@@ -214,8 +214,8 @@ def setup() -> Any:
             _start_session(user)
             g.user = user
             audit("setup_admin", email)
-            flash("Administrator account created. You can add colleagues under Staff accounts.", "message")
-            return redirect(url_for("main.index"))
+            flash("Administrator account created. Now tell us about your institution.", "message")
+            return redirect(url_for("admin.welcome"))
     return render_template("setup.html", token=token, valid=valid)
 
 

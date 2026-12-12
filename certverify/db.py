@@ -29,18 +29,22 @@ from sqlalchemy import (
     event,
     func,
     insert,
+    inspect,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.engine import Engine
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # job states
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 # item states
 PENDING, CHECKED = "pending", "checked"
+# batch phases (what the teacher sees, on top of the worker's job status)
+DRAFT, ACTIVE, FINALIZED = "draft", "active", "finalized"
 
 metadata = MetaData()
 
@@ -77,6 +81,13 @@ jobs = Table(
     Column("lease_owner", String(64)),
     Column("lease_until", String(32)),
     Column("finished_at", String(32)),
+    # added in schema 3
+    Column("phase", String(20), nullable=False, default=ACTIVE, server_default=ACTIVE),
+    Column("class_section", String(200), nullable=False, default="", server_default=""),
+    Column("is_demo", Boolean, nullable=False, default=False, server_default="0"),
+    Column("finalized_at", String(32)),
+    Column("finalized_by", Integer, ForeignKey("users.id", ondelete="SET NULL")),
+    Column("files_deleted_at", String(32)),
 )
 Index("jobs_created", jobs.c.created_at)
 Index("jobs_status", jobs.c.status)
@@ -104,6 +115,9 @@ items = Table(
     Column("reviewed_by", Integer, ForeignKey("users.id", ondelete="SET NULL")),
     Column("reviewed_at", String(32)),
     Column("checked_at", String(32)),
+    # added in schema 3
+    Column("file_sha256", String(64)),
+    Column("image_hash", String(64)),
 )
 
 registry = Table(
@@ -115,8 +129,17 @@ registry = Table(
     Column("job_id", String(32), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False),
     Column("source", String(300), nullable=False),
     Column("created_at", String(32), nullable=False),
+    # added in schema 3
+    Column("idx", Integer),
+    Column("file_sha256", String(64)),
+    Column("image_hash", String(64)),
 )
 Index("registry_cert", registry.c.platform, registry.c.cert_id)
+Index("registry_sha", registry.c.file_sha256)
+
+settings = Table("settings", metadata,
+                 Column("key", String(64), primary_key=True),
+                 Column("value", Text, nullable=False))
 
 audit_log = Table(
     "audit_log", metadata,
@@ -163,11 +186,42 @@ def make_engine(url: str) -> Engine:
 class Database:
     def __init__(self, url: str) -> None:
         self.engine = make_engine(url)
+        self.url = url
+        self.prepare()
+
+    def prepare(self) -> None:
+        """Create missing tables and add columns introduced by newer versions."""
         metadata.create_all(self.engine)
+        inspector = inspect(self.engine)
         with self.engine.begin() as c:
+            for table in (jobs, items, registry):
+                present = {col["name"] for col in inspector.get_columns(table.name)}
+                for col in table.columns:
+                    if col.name not in present:
+                        ddl = f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(self.engine.dialect)}"
+                        if col.server_default is not None:
+                            ddl += f" NOT NULL DEFAULT '{col.server_default.arg}'"
+                        c.execute(text(ddl))
             row = c.execute(select(meta.c.value).where(meta.c.key == "schema_version")).first()
             if row is None:
                 c.execute(insert(meta).values(key="schema_version", value=str(SCHEMA_VERSION)))
+            elif int(row.value) < SCHEMA_VERSION:
+                c.execute(update(meta).where(meta.c.key == "schema_version").values(value=str(SCHEMA_VERSION)))
+
+    def schema_version(self) -> int:
+        with self.engine.connect() as c:
+            return int(c.execute(select(meta.c.value).where(meta.c.key == "schema_version")).scalar_one())
+
+    # ------------------------------------------------------------ settings
+    def get_settings(self) -> dict[str, str]:
+        with self.engine.connect() as c:
+            return {r.key: r.value for r in c.execute(select(settings))}
+
+    def set_settings(self, values: dict[str, str]) -> None:
+        with self.engine.begin() as c:
+            for key, value in values.items():
+                c.execute(delete(settings).where(settings.c.key == key))
+                c.execute(insert(settings).values(key=key, value=str(value)))
 
     # ------------------------------------------------------------ users
     def count_users(self) -> int:
@@ -206,14 +260,34 @@ class Database:
 
     # ------------------------------------------------------------ jobs
     def create_job(self, job_id: str, user_id: int | None, kind: str, title: str, notes: list[str],
-                   rows: list[dict]) -> None:
+                   rows: list[dict], *, draft: bool = False, class_section: str = "", is_demo: bool = False) -> None:
         with self.engine.begin() as c:
             c.execute(insert(jobs).values(id=job_id, created_at=now(), created_by=user_id, kind=kind,
-                                          title=title[:300], status=QUEUED, total=len(rows),
-                                          notes=json.dumps(notes), error=""))
+                                          title=title[:300], status=DRAFT if draft else QUEUED, total=len(rows),
+                                          notes=json.dumps(notes), error="", phase=DRAFT if draft else ACTIVE,
+                                          class_section=class_section[:200], is_demo=is_demo))
             if rows:
                 c.execute(insert(items), [{"job_id": job_id, "idx": i, "state": PENDING, **row}
                                           for i, row in enumerate(rows)])
+
+    def append_items(self, job_id: str, rows: list[dict], notes: list[str]) -> None:
+        """Add items to a draft batch (indices continue after the existing ones)."""
+        with self.engine.begin() as c:
+            job = c.execute(select(jobs.c.total, jobs.c.notes).where(jobs.c.id == job_id)).first()
+            start = job.total
+            if rows:
+                c.execute(insert(items), [{"job_id": job_id, "idx": start + i, "state": PENDING, **row}
+                                          for i, row in enumerate(rows)])
+            c.execute(update(jobs).where(jobs.c.id == job_id).values(
+                total=start + len(rows), notes=json.dumps(json.loads(job.notes) + notes)))
+
+    def next_index(self, job_id: str) -> int:
+        with self.engine.connect() as c:
+            return c.execute(select(jobs.c.total).where(jobs.c.id == job_id)).scalar_one()
+
+    def update_job(self, job_id: str, **values: Any) -> None:
+        with self.engine.begin() as c:
+            c.execute(update(jobs).where(jobs.c.id == job_id).values(**values))
 
     def _counts(self, c: Any, job_id: str) -> dict[str, int]:
         final = func.coalesce(items.c.review_status, items.c.auto_status)
@@ -222,6 +296,8 @@ class Database:
                          .group_by(final)).all()
         counts = {r.s: r.n for r in rows}
         counts["checked"] = sum(counts.values())
+        counts["duplicates"] = c.execute(select(func.count()).select_from(items).where(and_(
+            items.c.job_id == job_id, items.c.result.like('%"DUPLICATE%')))).scalar_one()
         counts["reviewed"] = c.execute(select(func.count()).select_from(items).where(
             and_(items.c.job_id == job_id, items.c.review_status.is_not(None)))).scalar_one()
         return counts
@@ -237,12 +313,15 @@ class Database:
             job["notes"] = json.loads(job["notes"])
             job["counts"] = self._counts(c, job_id)
             job["done"] = job["counts"]["checked"]
+        job["display_status"] = display_status(job)
         return job
 
-    def list_jobs(self, user_id: int | None, limit: int = 100) -> list[dict]:
+    def list_jobs(self, user_id: int | None, limit: int = 100, demo: bool | None = None) -> list[dict]:
         q = select(jobs.c.id).order_by(jobs.c.created_at.desc()).limit(limit)
         if user_id is not None:
             q = q.where(jobs.c.created_by == user_id)
+        if demo is not None:
+            q = q.where(jobs.c.is_demo.is_(demo))
         with self.engine.connect() as c:
             ids = [r.id for r in c.execute(q)]
         return [j for j in (self.get_job(i) for i in ids) if j]
@@ -275,8 +354,13 @@ class Database:
 
     def requeue_job(self, job_id: str) -> None:
         with self.engine.begin() as c:
-            c.execute(update(jobs).where(and_(jobs.c.id == job_id, jobs.c.status != RUNNING))
+            c.execute(update(jobs).where(and_(jobs.c.id == job_id, jobs.c.status.not_in((RUNNING, DRAFT))))
                       .values(status=QUEUED, error=""))
+
+    def running_jobs(self) -> int:
+        with self.engine.connect() as c:
+            return c.execute(select(func.count()).select_from(jobs).where(
+                jobs.c.status.in_((QUEUED, RUNNING)))).scalar_one()
 
     def delete_job(self, job_id: str) -> None:
         with self.engine.begin() as c:
@@ -284,10 +368,75 @@ class Database:
             c.execute(delete(items).where(items.c.job_id == job_id))
             c.execute(delete(jobs).where(jobs.c.id == job_id))
 
-    def jobs_older_than(self, days: int) -> list[str]:
-        cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
+    def jobs_with_files(self) -> list[dict]:
+        """Batches whose uploaded files are still stored (for the retention policy)."""
         with self.engine.connect() as c:
-            return [r.id for r in c.execute(select(jobs.c.id).where(jobs.c.created_at < cutoff))]
+            return [dict(r) for r in c.execute(select(jobs.c.id, jobs.c.created_at, jobs.c.phase, jobs.c.status,
+                                                      jobs.c.finalized_at).where(jobs.c.files_deleted_at.is_(None)))
+                    .mappings()]
+
+    def demo_job_ids(self) -> list[str]:
+        with self.engine.connect() as c:
+            return [r.id for r in c.execute(select(jobs.c.id).where(jobs.c.is_demo.is_(True)))]
+
+    def attention_items(self, user_id: int | None, limit: int = 15) -> list[dict]:
+        """Checked items whose final result is Fake or Needs review (newest first)."""
+        final = func.coalesce(items.c.review_status, items.c.auto_status)
+        q = (select(items.c.job_id, items.c.idx, items.c.student_name, items.c.source, items.c.roll_number,
+                    final.label("final"), items.c.review_status, jobs.c.title, jobs.c.is_demo, items.c.result)
+             .select_from(items.join(jobs, jobs.c.id == items.c.job_id))
+             .where(and_(items.c.state == CHECKED, final.in_(("FAKE", "REVIEW"))))
+             .order_by(jobs.c.created_at.desc(), items.c.idx).limit(limit))
+        if user_id is not None:
+            q = q.where(jobs.c.created_by == user_id)
+        with self.engine.connect() as c:
+            return [dict(r) for r in c.execute(q).mappings()]
+
+    def pending_reviews(self, user_id: int | None, limit: int = 500) -> list[dict]:
+        """Items still waiting for a teacher: automatic 'Needs review' without a final decision."""
+        q = (select(items.c.job_id, items.c.idx, items.c.student_name, items.c.source, items.c.roll_number,
+                    items.c.result, items.c.review_status, jobs.c.title, jobs.c.is_demo, jobs.c.phase)
+             .select_from(items.join(jobs, jobs.c.id == items.c.job_id))
+             .where(and_(items.c.state == CHECKED, items.c.auto_status == "REVIEW",
+                         or_(items.c.review_status.is_(None), items.c.review_status == "REVIEW")))
+             .order_by(jobs.c.created_at, items.c.idx).limit(limit))
+        if user_id is not None:
+            q = q.where(jobs.c.created_by == user_id)
+        with self.engine.connect() as c:
+            return [dict(r) for r in c.execute(q).mappings()]
+
+    def dashboard_counts(self, user_id: int | None) -> dict[str, int]:
+        final = func.coalesce(items.c.review_status, items.c.auto_status)
+        base = items.join(jobs, jobs.c.id == items.c.job_id)
+        cond = [items.c.state == CHECKED]
+        if user_id is not None:
+            cond.append(jobs.c.created_by == user_id)
+        with self.engine.connect() as c:
+            rows = c.execute(select(final.label("s"), func.count().label("n")).select_from(base)
+                             .where(and_(*cond)).group_by(final)).all()
+            counts = {r.s: r.n for r in rows}
+            sub_cond = [] if user_id is None else [jobs.c.created_by == user_id]
+            counts["submitted"] = c.execute(select(func.count()).select_from(base).where(
+                and_(jobs.c.phase != DRAFT, *sub_cond))).scalar_one()
+            counts["pending"] = c.execute(select(func.count()).select_from(base).where(and_(
+                *cond, items.c.auto_status == "REVIEW",
+                or_(items.c.review_status.is_(None), items.c.review_status == "REVIEW")))).scalar_one()
+            counts["duplicates"] = c.execute(select(func.count()).select_from(base).where(and_(
+                *cond, items.c.result.like('%"DUPLICATE%')))).scalar_one()
+        return counts
+
+    def duplicate_items(self, user_id: int | None, job_id: str | None = None) -> list[dict]:
+        q = (select(items.c.job_id, items.c.idx, items.c.student_name, items.c.source, items.c.result,
+                    items.c.checked_at, jobs.c.title, jobs.c.created_at)
+             .select_from(items.join(jobs, jobs.c.id == items.c.job_id))
+             .where(and_(items.c.state == CHECKED, items.c.result.like('%"DUPLICATE%')))
+             .order_by(jobs.c.created_at, items.c.idx))
+        if user_id is not None:
+            q = q.where(jobs.c.created_by == user_id)
+        if job_id is not None:
+            q = q.where(items.c.job_id == job_id)
+        with self.engine.connect() as c:
+            return [dict(r) for r in c.execute(q).mappings()]
 
     # ------------------------------------------------------------ items
     def pending_items(self, job_id: str) -> list[dict]:
@@ -323,6 +472,18 @@ class Database:
             )).order_by(registry.c.created_at)).mappings()
             return [dict(r) for r in rows]
 
+    def fingerprints(self, exclude_job: str) -> list[dict]:
+        """Earlier submissions' file fingerprints (for duplicates across batches)."""
+        with self.engine.connect() as c:
+            rows = c.execute(select(registry.c.job_id, registry.c.idx, registry.c.student_name, registry.c.source,
+                                    registry.c.created_at, registry.c.file_sha256, registry.c.image_hash,
+                                    registry.c.platform, registry.c.cert_id, jobs.c.title)
+                             .select_from(registry.join(jobs, jobs.c.id == registry.c.job_id))
+                             .where(and_(registry.c.job_id != exclude_job,
+                                         or_(registry.c.file_sha256.is_not(None), registry.c.image_hash.is_not(None))))
+                             .order_by(registry.c.created_at)).mappings()
+            return [dict(r) for r in rows]
+
     # ------------------------------------------------------------ audit
     def audit(self, user: dict | None, action: str, detail: str = "", ip: str = "") -> None:
         with self.engine.begin() as c:
@@ -334,6 +495,17 @@ class Database:
         with self.engine.connect() as c:
             return [dict(r) for r in c.execute(
                 select(audit_log).order_by(audit_log.c.id.desc()).limit(limit)).mappings()]
+
+
+def display_status(job: dict) -> str:
+    """Draft / Processing / Needs Review / Completed, as shown to teachers."""
+    if job.get("phase") == DRAFT:
+        return "Draft"
+    if job.get("phase") == FINALIZED:
+        return "Completed"
+    if job["status"] in (QUEUED, RUNNING) or job["done"] < job["total"]:
+        return "Failed" if job["status"] == FAILED else "Processing"
+    return "Needs Review"
 
 
 def new_job_id() -> str:

@@ -73,6 +73,11 @@ class Result:
     findings: list[Finding] = field(default_factory=list)
     status: str = REVIEW
     summary: str = ""
+    platform_key: str = ""
+    # Fingerprints and raw technical evidence, shown under "Advanced details".
+    technical: dict[str, Any] = field(default_factory=dict)
+    # Duplicate groups this certificate belongs to (filled in per batch).
+    duplicates: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, level: str, code: str, message: str) -> None:
         if not any(f.code == code and f.message == message for f in self.findings):
@@ -94,4 +99,5 @@ class Result:
         official = data.get("official")
         data["official"] = Record(**official) if official else None
         data["findings"] = [Finding(**f) for f in data.get("findings") or []]
-        return cls(**data)
+        known = set(cls.__dataclass_fields__)
+        return cls(**{k: v for k, v in data.items() if k in known})

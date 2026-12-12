@@ -52,8 +52,14 @@ class Extracted:
             self.urls.append((url, where))
 
 
-_WINDOWS_TESSERACT = (r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-                      r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe")
+def _windows_tesseract_paths() -> list[str]:
+    """Where the Windows installers (e.g. UB Mannheim) put tesseract.exe."""
+    roots = [os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+             os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs") if os.environ.get("LOCALAPPDATA") else "",
+             os.environ.get("LOCALAPPDATA", ""),
+             r"C:\Program Files", r"C:\Program Files (x86)"]
+    return [os.path.join(r, "Tesseract-OCR", "tesseract.exe") for r in roots if r]
 
 
 def tesseract_cmd() -> str | None:
@@ -64,16 +70,36 @@ def tesseract_cmd() -> str | None:
     found = shutil.which("tesseract")
     if found:
         return found
-    return next((p for p in _WINDOWS_TESSERACT if os.path.isfile(p)), None)
+    if os.name == "nt":
+        return next((p for p in _windows_tesseract_paths() if os.path.isfile(p)), None)
+    return None
+
+
+def tesseract_version() -> str:
+    cmd = tesseract_cmd()
+    if not cmd:
+        return ""
+    try:
+        proc = subprocess.run([cmd, "--version"], capture_output=True, timeout=20, check=False,
+                              creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    out = (proc.stdout or proc.stderr).decode("utf-8", errors="replace").splitlines()
+    return out[0].strip() if out else ""
 
 
 def tesseract_available() -> bool:
     return tesseract_cmd() is not None
 
 
+# PDFium (the PDF renderer) is not thread-safe: every use goes through this lock.
+PDFIUM_LOCK = threading.RLock()
+
 # Tesseract's OpenMP threads busy-wait and starve each other when several OCR
 # processes run at once, so: one thread per process, at most one process per CPU.
 _OCR_ENV = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+# On Windows, do not flash a console window for every OCR run.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _OCR_SLOTS = threading.BoundedSemaphore(max(1, os.cpu_count() or 1))
 
 
@@ -90,8 +116,9 @@ def ocr(image: np.ndarray, psm: int = 4) -> str:
             proc = subprocess.run(
                 [cmd, "stdin", "stdout", "--psm", str(psm), "-l", "eng"],
                 input=png.tobytes(), capture_output=True, timeout=90, check=False, env=_OCR_ENV,
+                creationflags=_NO_WINDOW,
             )
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):
         log.warning("tesseract timed out")
         return ""
     return proc.stdout.decode("utf-8", errors="replace")
@@ -157,18 +184,21 @@ def _read_pdf(data: bytes, out: Extracted) -> None:
     except (PdfReadError, ValueError, KeyError, TypeError) as exc:
         raise ExtractError(f"The PDF could not be read ({exc.__class__.__name__}).") from exc
 
-    try:
-        pdf = pdfium.PdfDocument(data)
-    except pdfium.PdfiumError as exc:
-        raise ExtractError("The PDF could not be opened.") from exc
-    try:
-        for i in range(min(len(pdf), MAX_PDF_PAGES)):
-            page = pdf[i]
-            width_pt = page.get_width() or 800
-            scale = min(4.0, max(1.0, OCR_WIDTH / width_pt))
-            out.images.append(_pil_to_bgr(page.render(scale=scale).to_pil()))
-    finally:
-        pdf.close()
+    with PDFIUM_LOCK:
+        try:
+            pdf = pdfium.PdfDocument(data)
+        except pdfium.PdfiumError as exc:
+            raise ExtractError("The PDF could not be opened.") from exc
+        try:
+            pages = []
+            for i in range(min(len(pdf), MAX_PDF_PAGES)):
+                page = pdf[i]
+                width_pt = page.get_width() or 800
+                scale = min(4.0, max(1.0, OCR_WIDTH / width_pt))
+                pages.append(page.render(scale=scale).to_pil())
+        finally:
+            pdf.close()
+    out.images.extend(_pil_to_bgr(p) for p in pages)
 
 
 def _read_image(data: bytes, out: Extracted) -> None:
@@ -181,6 +211,41 @@ def _read_image(data: bytes, out: Extracted) -> None:
     if software:
         out.metadata["Software"] = str(software)[:200]
     out.images.append(_pil_to_bgr(img))
+
+
+def first_page_image(file_name: str, data: bytes, width: int = 1600) -> np.ndarray | None:
+    """Render only the first page (no OCR): used for duplicate confirmation."""
+    try:
+        if data[:5] == b"%PDF-" or file_name.lower().endswith(".pdf"):
+            import pypdfium2 as pdfium
+
+            with PDFIUM_LOCK:
+                pdf = pdfium.PdfDocument(data)
+                try:
+                    page = pdf[0]
+                    img = page.render(scale=min(4.0, width / max(1, page.get_width()))).to_pil()
+                finally:
+                    pdf.close()
+        else:
+            img = Image.open(io.BytesIO(data))
+            img.load()
+        return _pil_to_bgr(img)
+    except Exception:  # unreadable file: simply not comparable
+        return None
+
+
+def image_hash(image: np.ndarray) -> str:
+    """64-hex-digit difference hash of a page. Similar pages have similar hashes,
+    but certificates from the same template can too, so a close hash is only a
+    hint that is confirmed pixel by pixel before anything is called a duplicate."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    small = cv2.resize(gray, (17, 16), interpolation=cv2.INTER_AREA)
+    bits = (small[:, 1:] > small[:, :-1]).flatten()
+    return f"{int(''.join('1' if b else '0' for b in bits), 2):064x}"
+
+
+def hash_distance(a: str, b: str) -> int:
+    return bin(int(a, 16) ^ int(b, 16)).count("1")
 
 
 def extract(file_name: str, data: bytes) -> Extracted:

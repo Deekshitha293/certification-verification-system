@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Check one certificate · Certificate Verifier{% endblock %}
+{% block content %}
+<form class="card narrow" method="post" action="{{ url_for('main.check_single') }}" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <h1>Check one certificate</h1>
+  {% if not ocr %}<div class="alert alert-error">Tesseract OCR is not installed, so certificate pictures cannot be read.</div>{% endif %}
+  <label class="field">Student name <span class="muted">(recommended: confirms the certificate is theirs)</span>
+    <input type="text" name="student_name" maxlength="200" autocomplete="off"></label>
+  <label class="field">Roll number <span class="muted">(optional; NPTEL roll numbers are cross-checked)</span>
+    <input type="text" name="roll_number" maxlength="100" autocomplete="off"></label>
+  <label class="field">Verification link
+    <input type="text" name="link" maxlength="2000" autocomplete="off" placeholder="e.g. https://ude.my/UC-… or https://coursera.org/verify/…"></label>
+  <div class="or"><span>and / or</span></div>
+  <label class="drop" data-drop>
+    <input type="file" name="certificate" accept="{{ accept_single }}">
+    <span class="drop-text">Drop the certificate PDF / image here or <u>browse</u></span>
+    <span class="drop-files"></span>
+  </label>
+  <button class="btn primary" type="submit">Check certificate</button>
+</form>
+<section class="card explain narrow">
+  <h2>What the result means</h2>
+  <ul class="legend">
+    <li><span class="badge GENUINE">Genuine</span> The official record confirms the certificate and the name matches.</li>
+    <li><span class="badge FAKE">Fake</span> Hard evidence only: fake website, unknown ID, edited name/course, or someone else's certificate.</li>
+    <li><span class="badge REVIEW">Needs review</span> Could not be confirmed automatically. The reason and the official link are shown.</li>
+  </ul>
+  <p class="small muted">Automatic checks: <strong>Udemy</strong> (validated with real certificates), <strong>NPTEL / SWAYAM</strong> (via the certificate's QR link; not yet validated live), <strong>Coursera</strong> (not yet validated: results go to manual review). Other platforms: fake-site detection plus manual confirmation.</p>
+</section>
+{% endblock %}

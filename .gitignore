@@ -42,3 +42,6 @@ venv/
 .ruff_cache/
 .coverage
 htmlcov/
+
+# Real certificate samples for manual validation (never commit)
+tests/fixtures/private/

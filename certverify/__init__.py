@@ -55,9 +55,7 @@ def create_app(overrides: dict | None = None, start_worker: bool | None = None) 
     service = JobService(db, storage, fetcher, app.config["WORKER_THREADS"], app.config["KEEP_UPLOADED_FILES"])
     app.extensions.update(db=db, storage=storage, fetcher=fetcher, jobs=service)
 
-    removed = service.purge_expired(app.config["RETENTION_DAYS"])
-    if removed:
-        log.info("deleted %d batches older than %d days", removed, app.config["RETENTION_DAYS"])
+    service.retention_tick()  # also runs hourly in the worker
 
     if db.count_users() == 0:
         from .auth import ensure_setup_token
@@ -68,11 +66,19 @@ def create_app(overrides: dict | None = None, start_worker: bool | None = None) 
                     "(or run: python run.py create-admin)", token)
 
     csrf.init_app(app)
+    from .admin import bp as admin_bp
     from .auth import bp as auth_bp
     from .web import bp as main_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(main_bp)
+    app.register_blueprint(admin_bp)
+
+    @app.context_processor
+    def inject_settings() -> dict:
+        from .settings import load
+
+        return {"site": load(db)}
 
     if start_worker is None:
         start_worker = app.config["EMBEDDED_WORKER"] and not app.config["TESTING"]

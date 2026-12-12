@@ -3,7 +3,8 @@
 {% block content %}
 <form class="card narrow" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <h1>Sign in</h1>
+  {% if site.has_logo %}<img class="logo-preview" src="{{ url_for('admin.logo') }}" alt="">{% endif %}
+  <h1>Sign in{% if site.institution_name %} <span class="muted small">· {{ site.institution_name }}</span>{% endif %}</h1>
   <label class="field">E-mail
     <input type="email" name="email" value="{{ email }}" required autofocus autocomplete="username">
   </label>

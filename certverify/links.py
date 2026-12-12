@@ -27,6 +27,10 @@ class Platform:
     # Regexes applied to "host + path"; group 1 is the certificate id.
     id_patterns: tuple[str, ...] = ()
     auto_verify: bool = False  # True when we can confirm against the issuer
+    # True only after the automatic check was confirmed against the live issuer with
+    # real certificates. Unvalidated platforms never produce "Fake" from an issuer
+    # answer alone, and never "Genuine" from a parsed web page.
+    validated: bool = False
 
 
 UDEMY_ID = r"(UC-[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|UC-[A-Za-z0-9]{6,12})"
@@ -38,7 +42,7 @@ PLATFORMS: dict[str, Platform] = {
                  ("udemy",),
                  (r"ude\.my/" + UDEMY_ID, r"udemy\.com/certificate/" + UDEMY_ID,
                   r"udemy-certificate\.s3\.amazonaws\.com/(?:pdf|image)/" + UDEMY_ID),
-                 auto_verify=True),
+                 auto_verify=True, validated=True),
         Platform("coursera", "Coursera", ("coursera.org",), ("coursera",),
                  (r"coursera\.org/verify/(?:specialization/|professional-cert/)?([A-Za-z0-9]{6,20})",
                   r"coursera\.org/account/accomplishments/(?:verify|certificate|specialization/certificate|"
@@ -52,7 +56,9 @@ PLATFORMS: dict[str, Platform] = {
         Platform("microsoft", "Microsoft Learn", ("learn.microsoft.com", "microsoft.com"), ("microsoft", "msft"),
                  (r"learn\.microsoft\.com/api/credentials/share/[a-z-]+/[^/]+/([A-Za-z0-9]+)",)),
         Platform("nptel", "NPTEL / SWAYAM", ("nptel.ac.in", "swayam.gov.in"), ("nptel", "swayam"),
-                 (r"nptel\.ac\.in/.*[?&]q=([A-Za-z0-9]+)",)),
+                 (r"nptel\.ac\.in/.*?(NPTEL\d{2}[A-Za-z]{2,4}\d{1,4}S\d{5,14})",
+                  r"nptel\.ac\.in/.*[?&]q=([A-Za-z0-9]+)"),
+                 auto_verify=True),
         Platform("edx", "edX", ("edx.org",), ("edx",),
                  (r"edx\.org/certificates/([0-9a-fA-F]{32})",)),
         Platform("hackerrank", "HackerRank", ("hackerrank.com",), ("hackerrank",),

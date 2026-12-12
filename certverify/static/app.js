@@ -33,6 +33,21 @@
     });
   });
 
+  // ---- review screen keyboard shortcuts (ignored while typing)
+  const reviewNav = document.getElementById("review-nav");
+  if (reviewNav) {
+    document.addEventListener("keydown", (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = (e.target.tagName || "").toLowerCase();
+      if (tag === "textarea" || tag === "input" || tag === "select") return;
+      const key = e.key.toLowerCase();
+      if (key === "p" && reviewNav.dataset.prev) { location.href = reviewNav.dataset.prev; return; }
+      if (key === "n" && reviewNav.dataset.next) { location.href = reviewNav.dataset.next; return; }
+      const btn = document.querySelector('[data-key="' + key + '"]');
+      if (btn) { e.preventDefault(); btn.click(); }
+    });
+  }
+
   // ---- results page
   const job = document.getElementById("job");
   if (!job) return;
@@ -53,7 +68,8 @@
   }
 
   function matches(r) {
-    if (filter !== "ALL" && r.status !== filter) return false;
+    if (filter === "DUP") { if (!(r.duplicates && r.duplicates.length)) return false; }
+    else if (filter !== "ALL" && r.status !== filter) return false;
     const q = (search.value || "").trim().toLowerCase();
     if (!q) return true;
     const official = r.official || {};
@@ -75,6 +91,7 @@
       link.addEventListener("click", (e) => e.stopPropagation());
       const badge = el("td", {}, [el("span", { class: "badge " + (r.status || "PENDING"), text: r.status_label })]);
       if (r.review_status) badge.append(el("span", { class: "teacher", text: "teacher decision" }));
+      (r.duplicates || []).forEach((d) => badge.append(el("span", { class: "teacher", text: d.category })));
       const row = el("tr", { class: "row", tabindex: "0", "aria-expanded": String(open.has(r.index)) }, [
         el("td", { text: String(r.index + 1) }),
         badge,
@@ -110,8 +127,19 @@
       .then((data) => {
         const j = data.job;
         results = data.results;
-        const counts = { ALL: j.total, GENUINE: 0, FAKE: 0, REVIEW: 0 };
-        results.forEach((r) => { if (r.status) counts[r.status] = (counts[r.status] || 0) + 1; });
+        const counts = { ALL: j.total, GENUINE: 0, FAKE: 0, REVIEW: 0, DUP: 0 };
+        results.forEach((r) => {
+          if (r.status) counts[r.status] = (counts[r.status] || 0) + 1;
+          if (r.duplicates && r.duplicates.length) counts.DUP += 1;
+        });
+        const ds = document.getElementById("display-status");
+        if (ds && ds.textContent !== j.display_status) {
+          ds.textContent = j.display_status;
+          ds.className = "status-tag s-" + j.display_status.replace(/ /g, "");
+          document.querySelectorAll(".flow li").forEach((li) => li.classList.toggle("current", li.textContent === j.display_status));
+        }
+        const fin = document.getElementById("finalize-box");
+        if (fin) fin.hidden = j.display_status !== "Needs Review";
         const reviewed = results.filter((r) => r.review_status).length;
         document.getElementById("reviewed-note").textContent =
           reviewed ? reviewed + " result(s) decided by a teacher." : "Open a result to confirm or override it.";

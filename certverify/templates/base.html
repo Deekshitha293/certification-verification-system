@@ -3,19 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Certificate Verification{% endblock %}</title>
+  <title>{% block title %}Certificate Verifier{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="{{ url_for('main.index') }}"><span class="logo" aria-hidden="true">✓</span> Certificate Verification</a>
+    <a class="brand" href="{{ url_for('main.index') }}">
+      {% if site.has_logo %}<img class="sitelogo" src="{{ url_for('admin.logo') }}" alt="">{% else %}<span class="logo" aria-hidden="true">✓</span>{% endif %}
+      <span>Certificate Verifier{% if site.institution_name %}<span class="inst">{{ site.institution_name }}</span>{% endif %}</span>
+    </a>
     {% if g.user %}
     <nav aria-label="Main">
-      <a href="{{ url_for('main.index') }}">New check</a>
-      <a href="{{ url_for('main.history') }}">{{ 'All batches' if g.user.role == 'admin' else 'My batches' }}</a>
+      <a href="{{ url_for('main.index') }}">Dashboard</a>
+      <a href="{{ url_for('main.new_batch') }}">New batch</a>
+      <a href="{{ url_for('main.reviews') }}">Review pending</a>
+      <a href="{{ url_for('main.history') }}">Reports</a>
       {% if g.user.role == 'admin' %}
-        <a href="{{ url_for('auth.staff') }}">Staff accounts</a>
-        <a href="{{ url_for('auth.audit_page') }}">Activity log</a>
+      <details class="menu"><summary>Admin</summary>
+        <div class="menu-list">
+          <a href="{{ url_for('admin.settings_page') }}">Institution &amp; privacy settings</a>
+          <a href="{{ url_for('auth.staff') }}">Staff accounts</a>
+          <a href="{{ url_for('admin.backup_page') }}">Backup &amp; restore</a>
+          <a href="{{ url_for('auth.audit_page') }}">Activity log</a>
+        </div>
+      </details>
       {% endif %}
       <a href="{{ url_for('auth.account') }}" title="My account">{{ g.user.name }}</a>
       <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
@@ -33,7 +44,8 @@
     {% endwith %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="foot">Runs on this computer: data stays in its local data folder. Batches are deleted automatically after {{ config.RETENTION_DAYS }} days.</footer>
+  <footer class="foot">Runs on this computer only; nothing is uploaded to any cloud service.
+    {% if site.department %}{{ site.department }}{% if site.academic_year %} · {{ site.academic_year }}{% endif %}{% endif %}</footer>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

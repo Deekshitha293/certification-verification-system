@@ -1,257 +1,346 @@
 # Certificate Verification System
 
-Finds **fake online-course certificates** (Udemy, Coursera, …) that students submit to their
-institution. Built for teachers and evaluators who collect certificates in bulk through Google Forms
-or Microsoft Forms.
+Finds **fake online-course certificates** (Udemy, NPTEL / SWAYAM, Coursera, …) that students submit
+through Google Forms or Microsoft Forms. It is built for teachers and evaluators who check
+certificates in bulk.
 
-**It runs entirely on one laptop or college computer, at ₹0 / $0 recurring cost.** No cloud account,
-paid API, hosted database or AI key is needed. See [Cost & Infrastructure](#cost--infrastructure).
+**It runs on one Windows laptop or college computer at ₹0 recurring cost.** You don't need a cloud
+account, a paid API, a hosted database or an AI key. Student data stays on that computer.
+
+* [For Teachers](#for-teachers): install, start, check certificates, review, download, back up
+* [For Developers](#for-developers): architecture, tests, configuration, cost and upgrade path
+
+Screenshots (synthetic demo data): [dashboard](docs/screenshots/06-dashboard.png) ·
+[batch results](docs/screenshots/04-demo-batch.png) · [review screen](docs/screenshots/05-item-8.png) ·
+[duplicates](docs/screenshots/08-duplicates.png)
 
 ---
 
-## What it catches
+# For Teachers
 
-| Trick students use | How it is detected | Result |
-|---|---|---|
-| Fake "verification" website (`udemy-certificate-verify.in`, `c0ursera.net`, raw IP, look-alike Unicode) | The link's domain is compared with the issuer's real domains; short links (bit.ly…) are followed | **Fake** |
-| Invented certificate ID | ID looked up at the issuer's public record (Udemy's official certificate store, Coursera's verify page) | **Fake** |
-| Real certificate with the **name or course edited** (Photoshop, Canva, PDF editors) | OCR + comparison with the issuer's official copy, plus a pixel comparison that pinpoints the changed area. Shown side by side to the teacher | **Fake** |
-| Someone else's genuine certificate | Name on the issuer's record vs the student's name (tolerant of initials and order: "R. Deekshitha" = "Deekshitha Ramesh") | **Fake** |
-| Certificate re-typed in an editor | Genuine Udemy PDFs are image-only; typed text and editor metadata (Canva, Word, iLovePDF…) are flagged | **Fake** / Needs review |
-| Same certificate submitted by two students | Duplicate IDs in the batch and in earlier batches | Needs review |
+## 1. Install (once, about 10 minutes, free)
 
-**"Fake" only on hard evidence.** Anything uncertain (platform unreachable, unsupported platform,
-unreadable scan, name only partly matching) becomes **Needs review** with the reason and the official
-link. A teacher then confirms it as Genuine or Fake with a note. The teacher's decision is what the
-reports show, and every decision is recorded in the activity log.
+1. **Install Python** (free). Open <https://www.python.org/downloads/windows/>, download the latest
+   *Windows installer (64-bit)*, and run it. On the first screen, **tick "Add python.exe to PATH"**,
+   then click *Install Now*.
+2. **Install Tesseract OCR** (free; it reads text from images). Download the installer from
+   <https://github.com/UB-Mannheim/tesseract/wiki> and keep the suggested folder. The app finds it
+   on its own.
+3. **Get this program.** On GitHub, click *Code → Download ZIP*, then right-click the ZIP and choose
+   *Extract All…*. A folder such as `Documents\certification-verification-system` works well.
+4. **Double-click `setup_windows.bat`** in that folder. It checks Python and Tesseract, installs
+   what the app needs, and puts a **"Start Certificate Verifier"** shortcut on your desktop.
+   Administrator rights are not needed.
+
+> If Windows shows "Windows protected your PC", click *More info → Run anyway*. The scripts are
+> plain text files that you can open in Notepad to see what they do.
+
+## 2. Start and stop
+
+* **Start:** double-click **Start Certificate Verifier** on the desktop (or `start.bat`). A black
+  window opens and your browser shows the app at `http://127.0.0.1:8000`. **Keep the black
+  window open** while you use the app. Starting it a second time just opens the browser again.
+* **Stop:** close the black window, or double-click `stop.bat`.
+* **First start:** a short wizard asks for your administrator account, institution name, logo
+  (optional), department, academic year and how long to keep certificate files.
+* **Try it safely:** on the dashboard, click **Load demo batch**. This loads 12 made-up
+  certificates (marked *SYNTHETIC DEMO*) so you can see every kind of result. Click
+  **Delete all demo data** when you are done.
+
+**Colleagues on the same college network (optional):** start `start_lan.bat` instead. The black
+window then shows a second address (for example `http://192.168.1.25:8000`) that colleagues can
+open with their own accounts. Admins create those accounts under *Admin → Staff accounts*.
+Use this only on a trusted college network, never on public Wi-Fi. The app is never reachable
+from the internet. If Windows asks about the firewall, allow **private networks** only.
+
+## 3. Check certificates
+
+**New batch** (from the dashboard):
+
+1. Give the batch a name, for example *CSE 3rd year – NPTEL Sem 5*.
+2. Add certificates in any of these ways:
+   * the **form responses sheet**:
+     * Google Forms: *Responses → ⋮ → Download responses (.csv)*
+     * Microsoft Forms: *Open results in Excel*
+
+     Name, roll number, e-mail, course and link columns are found automatically.
+   * **certificate files**: PDFs, images, or a ZIP of the Google Forms upload folder. File names
+     like `Certificate - Student Name.pdf` are matched to students.
+   * **pasted lines** such as `Student Name, https://link-to-certificate`
+3. Click **Start checking**, or **Save as draft** to add more files later.
+
+For one certificate, use **Check one certificate**.
+
+**Batch stages:** *Draft → Processing → Needs Review → Completed*. You can close the browser or
+restart the computer while a batch is processing; it carries on where it stopped.
+
+### What the results mean
+
+| Result | Meaning |
+|---|---|
+| **Genuine** | The issuer's official record matches: same certificate, same student, same course. |
+| **Fake** | There is hard evidence, for example a fake verification website, an ID that does not exist at the issuer, an edited name or course, or another person's certificate. |
+| **Needs review** | The app could not be sure, for example because the issuer's site was down, the platform can't be checked automatically, the scan is unreadable or the name matches only partly. **This is not an accusation.** |
+
+The app **never marks a certificate Fake just because a website was unavailable**. Each result
+shows the evidence in plain language. *Advanced details* (collapsed by default) shows file hashes,
+the issuer's response, similarity scores and similar details.
 
 ### Platforms
-* **Automatic confirmation (free public records, no API key):** Udemy (tested with real
-  certificates), Coursera (implemented; see [limitations](#known-limitations)).
-* **Fake-site detection + one-click manual check:** LinkedIn Learning, Credly (IBM / AWS / Cisco
-  badges), Microsoft Learn, NPTEL / SWAYAM, edX, HackerRank, Simplilearn, Great Learning, Infosys
-  Springboard, Google, AWS Skill Builder, freeCodeCamp. Add more in `certverify/links.py`.
+
+| Platform | What the app does |
+|---|---|
+| **Udemy** | Automatic check against Udemy's official certificate store. Tested live. |
+| **NPTEL / SWAYAM** | Reads the roll number, course code and QR/link, then fetches **only that certificate's own official link** on `nptel.ac.in` / `swayam.gov.in`. It compares roll number, name and file. If NPTEL is unreachable or no link is printed, the result is *Needs review* with the official link to check by hand. *Not yet tested against live NPTEL pages; see limitations.* |
+| **Coursera** | Reads the public verify page. **Coursera verification currently requires manual review when the official page cannot be checked automatically.** Coursera results never become *Fake* automatically until the check is tested on real certificates. |
+| LinkedIn Learning, Credly, Microsoft Learn, edX, HackerRank, Google, AWS … | Detects fake verification sites. You confirm the name with one click on the official link. |
+
+### Duplicates
+
+The **Duplicates** page shows certificates that were submitted more than once, in this batch or an
+earlier one. A certificate counts as a duplicate when it has the same certificate ID, the same file,
+or a visually identical image.
+
+| Category | Typical situation | Result |
+|---|---|---|
+| **Duplicate submission** | The same student uploaded the same certificate twice | Information only |
+| **Possible shared certificate** | Two different students submitted the same certificate | Needs review |
+| **Needs review** | A student's name is missing, so ownership can't be decided | Needs review |
+
+A duplicate is marked **Fake** only when the issuer's record clearly names a different person.
+
+## 4. Review
+
+Open **Reviews** (or any row in a batch). The student's upload is on the left and the official copy
+on the right, with differences highlighted.
+
+| Button | Key | Effect |
+|---|---|---|
+| Confirm Genuine | `G` | Your decision: genuine |
+| Confirm Fake | `F` | Your decision: fake |
+| Keep Needs Review | `R` | Leave it open for later |
+| Check again | `C` | Re-run the check (your decision is kept) |
+| Previous / Next | `P` / `N` | Move between certificates |
+
+To overrule an automatic Genuine or Fake result, you must write a short reason. Every decision is
+recorded with your name and the time.
+
+**Finalize** a batch when you are done. This locks your decisions so they can't be changed by
+accident. **Reopen** unlocks the batch if you need to.
+
+## 5. Download
+
+On a batch page:
+
+* **Excel**: colour-coded, filterable, with a summary sheet
+* **PDF report**
+* **Class summary PDF**: one page with a signature line
+* **CSV**
+* **PDF per student**
+* After finalizing, a **Verification package (ZIP)** with:
+  * all reports
+  * per-student PDFs
+  * a review and audit summary
+  * optionally, the original files
+
+Reports show your institution name and logo. They include the automatic result, the teacher's
+decision and the final status.
+
+## 6. Your data, backups and deleting data
+
+Everything is stored **only on this computer**, in the `data` folder inside the program folder.
+
+* **How long certificate files are kept** (*Admin → Settings*):
+  * delete when the batch is finalized
+  * after 7, 30 or **90 days** (the default)
+  * keep until deleted by hand
+
+  Results and your decisions are kept after the files are deleted.
+* **Delete** a batch's files, or the whole batch, from the batch page. You must confirm before
+  anything is deleted.
+* **Back up:** *Admin → Backup & restore → Create backup* downloads one ZIP file with all accounts,
+  results, decisions, settings and the logo. You can include certificate files if you want. Keep it
+  on a pen drive or in college storage.
+* **Restore:** on the same page. The backup is fully checked before anything is replaced, and a
+  safety copy of the current data is saved first in `data\backups`.
+* **Moving to a new computer:** install there (step 1), then restore your backup.
+
+## 7. If something goes wrong
+
+* **"Tesseract was not found"**: install it (step 1.2) and start the app again.
+* **"Port 8000 is used by another program"**: close the other program, or restart the computer.
+* **The browser didn't open**: open `http://127.0.0.1:8000` yourself.
+* **Run a self-check:** open a command prompt in the program folder and run
+  `.venv\Scripts\python run.py check`. It lists anything that is missing.
+* **Technical log for support:** `data\logs\app.log`. It contains no certificate contents.
 
 ---
 
-## Quick start (laptop or college PC)
+# For Developers
 
-You need **Python 3.12 or newer** and **Tesseract OCR**. Both are free.
+## Run from source (any OS)
 
-### 1. Install Tesseract OCR (free, open source)
-* **Windows:** install the free build from the University of Mannheim
-  (<https://github.com/UB-Mannheim/tesseract/wiki>) and keep the default folder
-  `C:\Program Files\Tesseract-OCR`. The app finds it there automatically.
-* **macOS:** `brew install tesseract`
-* **Ubuntu/Debian:** `sudo apt install tesseract-ocr`
-
-### 2. Get the code and install
 ```bash
-git clone https://github.com/deekshitha293/certification-verification-system.git
-cd certification-verification-system
 python -m venv .venv
 ```
-Activate the virtual environment:
-* Windows: `.venv\Scripts\activate`
-* macOS/Linux: `source .venv/bin/activate`
 
 ```bash
-pip install -r requirements.txt
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 ```
 
-### 3. Run it
 ```bash
-python run.py
+pip install -r requirements-dev.txt
 ```
-Open <http://localhost:8000>. **The first time**, the console prints a one-time setup link
-(`http://localhost:8000/setup?token=…`). Open it to create the administrator account. Then add
-colleagues under **Staff accounts**.
 
-(Alternative: `python run.py create-admin` creates the administrator in the console.)
-
-### Or: Docker (also free)
 ```bash
-docker compose up --build
+python run.py                    # opens the browser; --no-browser, --lan, --port N
 ```
-Then open <http://localhost:8000>; the setup link is printed in the container log
-(`docker compose logs app`). Data is kept in `./data`.
-Note: Docker Engine on Linux is free; Docker Desktop on Windows/macOS is free for personal use,
-education and small organisations (check Docker's current terms for large institutions). Docker is
-optional: `python run.py` does the same without it.
 
-### Letting colleagues use it from other computers (same college network)
+Other commands:
+
+* `python run.py stop`
+* `python run.py check` (environment self-check)
+* `python run.py create-admin`
+* `python run.py worker` (separate worker process)
+
+Install Tesseract with `brew install tesseract` or `sudo apt install tesseract-ocr`.
+Docker (optional): `docker compose up --build`. Data is kept in `./data`, and the setup link is
+printed in `docker compose logs app`.
+
+## Tests
+
 ```bash
-python run.py --lan
+ruff check .
 ```
-The console prints addresses such as `http://192.168.1.25:8000`. Colleagues on the same Wi-Fi/LAN
-open that address and sign in with their own accounts. The host computer must stay on.
-* Windows may ask to allow Python through the firewall: allow it for **private** networks only.
-* Traffic on the LAN is plain HTTP. Use this only on a trusted college network, never on public
-  Wi-Fi. For HTTPS on a permanent college server, see the upgrade path below.
 
----
+```bash
+pytest -m "not online"   # offline: synthetic certificates, mocked network
+```
 
-## How teachers use it
+```bash
+pytest -m online         # live Udemy lookup (needs internet)
+```
 
-1. **Form responses sheet (links).** Google Forms: *Responses → ⋮ → Download responses (.csv)*.
-   Microsoft Forms: *Responses → Open results in Excel*. Upload the file. The name, roll number,
-   e-mail, course and link columns are detected automatically. A ready-made column template can be
-   downloaded from the start page.
-2. **Certificate files.** Upload many PDFs or images, or a ZIP. Google Forms keeps uploaded files in
-   a Drive folder, which downloads as a ZIP. Files named the Google Forms way
-   (`file - Student Name.pdf`) are matched to the student.
-3. **Single check.** Paste one link and/or upload one file.
+All test data is synthetic. NPTEL and Coursera tests use **mocked** issuer responses. They do
+not prove that live verification works. To add real samples later, see
+[`tests/fixtures/README.md`](tests/fixtures/README.md).
 
-**Results:** a live table with a filter and search. Each certificate has a review page: the student's
-upload and the official copy side by side, every check performed, **Mark genuine / Mark fake** with a
-note, **Check again**, and previous/next navigation.
+## Architecture
 
-**Downloads:** **Excel** (colour-coded, filterable, summary sheet), **PDF report**, **CSV**, and a
-**PDF per student**. All of them include the automatic result, the teacher's decision and the final status.
+```
+run.py              launcher (Waitress): serve, stop, check, create-admin, worker
+setup_windows.bat   one-time Windows install; start.bat / start_lan.bat / stop.bat
+certverify/
+  __init__.py       app factory, startup retention, blueprints
+  config.py         settings; local defaults; generated secret key
+  db.py             SQLAlchemy Core schema (v3, auto-migrating) and queries
+  settings.py       institution/branding/retention settings, logo handling
+  storage.py        file storage interface + local folder backend
+  jobs.py           DB-backed job queue, worker thread, crash recovery, retention
+  auth.py           staff accounts, setup token, lockout, roles, activity log
+  admin.py          first-run wizard, settings, backup/restore, demo data
+  backup.py         validated backup/restore of database + logo (+ optional files)
+  demo.py           synthetic demo certificates and an offline fake issuer
+  web.py            dashboard, batches, review screen, duplicates, downloads
+  engine.py         decision pipeline -> Genuine / Fake / Needs review with evidence
+  links.py          platform registry, link classification, fake-site detection
+  extract.py        PDF text/links/metadata, rendering, Tesseract OCR, QR, image hashes
+  platforms/        issuer lookups: udemy.py, coursera.py, nptel.py
+  names.py          name matching tolerant of initials, order and OCR noise
+  batch.py          Google/Microsoft Forms sheets, ZIP/multi-file uploads
+  reports.py        Excel / CSV / PDF / class summary reports, previews
+```
 
-**Accounts:** administrators see all batches and manage staff accounts and the activity log. Staff see
-their own batches. Passwords are salted and hashed (scrypt). Accounts lock after repeated wrong
-passwords, and a password change signs out other sessions.
+**Decision rules**
 
----
+* *Fake* is produced only by FAIL findings.
+* Platforms whose lookup has not been tested live (`validated=False` in `links.py`: Coursera and
+  NPTEL) never turn "not found" or parsed mismatches into *Fake*. These become *Needs review*.
+* Issuer outages always become *Needs review*.
 
-## Privacy & data handling
+**Network access**
 
-Everything is stored **on the computer running the app**, in the `data/` folder:
-
-| Path | Contents |
-|---|---|
-| `data/certverify.db` | SQLite database: accounts, batches, results, teacher decisions, activity log |
-| `data/uploads/<batch>/` | Uploaded certificates and the official copies used for comparison |
-| `data/logs/app.log` | Technical log (batch ids and counts, no certificate contents) |
-| `data/secret_key` | Generated once; signs login sessions |
-
-* `data/`, `.env`, databases, logs, spreadsheets, ZIPs and exported reports are in `.gitignore` and
-  are **never committed**.
-* Batches and their files are deleted automatically after `RETENTION_DAYS` (default 90), or at once
-  with **Delete batch**. `KEEP_UPLOADED_FILES=false` deletes uploads right after checking (the
-  side-by-side view is then unavailable).
-* The server only contacts official issuers (Udemy's certificate store, coursera.org, Google
-  Drive for shared files, URL shorteners). It **never opens a student-supplied unknown website**.
-* **Back up** by copying the `data/` folder while the app is stopped.
-* Tests use synthetic certificates only.
-
-**Repository visibility:** the GitHub repository is currently **public**. Before the project is used
-with real students, make it **private** (free on GitHub: *Settings → General → Danger Zone →
-Change visibility*). The code contains no secrets, but a private repository keeps the institution's
-configuration and future issues or discussions out of public view.
-
----
-
-## Cost & Infrastructure
-
-### Current ₹0 setup (everything required is free)
-
-| Component | What we use | Type | Required? | Cost |
-|---|---|---|---|---|
-| Language / web framework | Python 3.12+, Flask, Flask-WTF | Free / open source | Required | ₹0 |
-| Web server | Waitress (all OS); Gunicorn (Linux, optional) | Free / open source | Required (Waitress) | ₹0 |
-| Database | SQLite via SQLAlchemy (single local file) | Free / open source | Required | ₹0 |
-| File storage | Local folder `data/uploads` | Free (your disk) | Required | ₹0 |
-| OCR | Tesseract OCR, run locally | Free / open source | Required | ₹0 |
-| Image analysis | OpenCV, Pillow, NumPy | Free / open source | Required | ₹0 |
-| PDF reading | pypdf, pypdfium2 | Free / open source | Required | ₹0 |
-| QR codes | OpenCV QR detector (local) | Free / open source | Required | ₹0 |
-| Reports | openpyxl (Excel), reportlab (PDF), csv | Free / open source | Required | ₹0 |
-| Name matching | RapidFuzz | Free / open source | Required | ₹0 |
-| Staff accounts | Own database + Werkzeug scrypt hashing + signed sessions | Free / open source | Required | ₹0 |
-| Background jobs | Database-backed queue + local worker thread | Free / open source | Required | ₹0 |
-| Udemy verification | Udemy's public certificate files (`udemy-certificate.s3.amazonaws.com`), no key | Free public data | Required for Udemy | ₹0 |
-| Coursera verification | Public `coursera.org/verify/…` pages, no key | Free public data | Required for Coursera | ₹0 |
-| Internet connection | Needed only to look up issuers; without it results become "Needs review" | Existing connection | Required for online checks | ₹0 extra |
-| Docker | Optional packaging | Free (Engine); Desktop free for education/small orgs | Optional | ₹0 |
-| Code hosting | GitHub free plan (private repos are free) | Free tier | Optional | ₹0 |
-| CI tests | GitHub Actions (free minutes for private repos, unlimited for public) | Free tier | Optional | ₹0 |
-| AI / LLM APIs | **Not used** | – | – | ₹0 |
-
-### Optional future paid infrastructure (only if the college approves a budget)
-
-None of these is needed today. Each one is a configuration change or a small module, not a rewrite.
-
-| Upgrade | Why you might want it | Free alternative | Approx. cost if paid | How to switch |
-|---|---|---|---|---|
-| PostgreSQL | Many simultaneous users on a central server | Self-hosted PostgreSQL on the college server (free) | ₹0 self-hosted; managed ≈ $15–50/month | Set `DATABASE_URL=postgresql+psycopg://…`, `pip install psycopg[binary]` |
-| Object storage (S3, R2, GCS, MinIO) | Servers without persistent disk | Local disk / MinIO self-hosted (free) | ≈ $0.015–0.023 per GB/month + requests | Add a backend in `certverify/storage.py` (`Storage` interface) |
-| Redis + RQ/Celery | Thousands of certificates per hour, several servers | Built-in DB queue (current) | ₹0 self-hosted; managed ≈ $10–30/month | Replace `JobService` worker with a queue consumer |
-| College server / VPS | Access from anywhere, always on | A college PC with `python run.py --lan` | VPS ≈ ₹400–1,500/month | `gunicorn -c gunicorn.conf.py wsgi:app` behind nginx/Caddy |
-| HTTPS certificate | Required once reachable outside the LAN | Let's Encrypt via Caddy/certbot (free) | ₹0 | Set `SESSION_COOKIE_SECURE=true`, `ENABLE_HSTS=true` |
-| Google Workspace / Microsoft sign-in (SSO) | One login for all staff | Local accounts (current) | Usually ₹0 if the college already has Workspace/Entra | Add an optional OAuth login that maps e-mail → `users` row |
-
-**Rule for this project:** no feature that creates a recurring cost is added without first reporting
-the service needed, why, the free alternative, free-tier limits, the eventual cost and whether it
-can be postponed.
-
-### Optional free demo hosting (not set up)
-No deployment files are included on purpose. Free tiers have real limits:
-* **Render (free web service):** sleeps after about 15 minutes idle, has little memory for OCR, and the
-  disk is wiped on restart, so the database and uploads are lost.
-* **Hugging Face Spaces (Docker, free CPU):** more memory, but storage is not persistent on the free
-  tier and Spaces are public unless set private.
-* **PythonAnywhere (free):** outbound internet is restricted to an allow-list, so issuer look-ups fail.
-
-Use these, if at all, **only for a demo with synthetic certificates**, never for real student data.
-Check each provider's current terms before relying on them.
-
----
+The server contacts only an allowlist of official issuer hosts (`net.py`), Google Drive for shared
+files, and URL shorteners. It never opens an unknown student-supplied site.
 
 ## Configuration
 
-All settings are optional environment variables (or a `.env` file next to `run.py`). See
-`.env.example`. Common ones:
+Optional environment variables, or a `.env` file. See `.env.example`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATA_DIR` | `data` | Where the database, uploads, logs and secret key live |
-| `RETENTION_DAYS` | `90` | Auto-delete batches and files after this many days |
-| `KEEP_UPLOADED_FILES` | `true` | Keep uploads for side-by-side review |
-| `TESSERACT_CMD` | auto | Full path to `tesseract` if it is not found automatically |
+| `DATA_DIR` | `data` | Database, uploads, logs, backups, secret key |
+| `KEEP_UPLOADED_FILES` | `true` | `false` deletes uploads right after checking |
+| `TESSERACT_CMD` | auto | Full path to `tesseract` if it isn't found |
 | `MAX_UPLOAD_MB` / `MAX_FILES_PER_BATCH` | `100` / `500` | Upload limits |
 | `WORKER_THREADS` | `4` | Certificates checked in parallel |
 | `DATABASE_URL` | SQLite in `DATA_DIR` | Future: PostgreSQL URL |
 
-Other commands: `python run.py worker` (run the worker as a separate process),
-`python run.py purge` (apply the retention rule now).
+The retention period is set in the app (*Admin → Settings*), not by an environment variable.
 
-## Development
-```bash
-pip install -r requirements-dev.txt
-ruff check .
-pytest -m "not online"   # offline suite: synthetic certificates, fake network
-pytest -m online         # live check against Udemy
-```
+## Privacy & security
 
-## Architecture
-```
-run.py            local launcher (Waitress), create-admin, worker, purge
-certverify/
-  config.py       settings; local defaults; generated secret key
-  db.py           SQLAlchemy Core schema & queries (SQLite now, PostgreSQL-ready)
-  storage.py      file storage interface + local folder backend
-  jobs.py         database-backed job queue, worker thread, crash recovery, re-checks
-  auth.py         staff accounts, setup token, lockout, roles, activity log
-  web.py          upload, results, review, previews, downloads
-  engine.py       the decision pipeline -> Genuine / Fake / Needs review with evidence
-  links.py        platform registry, link classification, fake-site detection
-  extract.py      PDF text/links/metadata, rendering, Tesseract OCR, QR codes
-  platforms/      issuer lookups: udemy.py, coursera.py
-  names.py        name matching tolerant of initials, order and OCR noise
-  batch.py        Google/Microsoft Forms sheets, ZIP/multi-file uploads
-  reports.py      Excel / CSV / PDF reports, previews
-```
+* `data/`, `.env`, databases, logs, spreadsheets, ZIPs and reports are in `.gitignore` and are never
+  committed.
+* Passwords are hashed with scrypt.
+* Accounts lock after repeated failures.
+* Every form has CSRF protection.
+* Admin-only pages are enforced on the server.
+* Restore accepts only a validated backup:
+  * known file names, with size and compression limits
+  * matching SHA-256 hashes
+  * a database that passes SQLite's integrity check
+  * a supported schema version and an active administrator
+* **Repository visibility:** this GitHub repository is currently **public**. Make it **private**
+  before using the app with real students. This is free under *Settings → General → Change
+  visibility*. The code contains no secrets.
+
+## Cost & Infrastructure
+
+### Current setup: ₹0
+
+| Component | What we use | Cost |
+|---|---|---|
+| Language / web | Python 3.12+, Flask, Flask-WTF, Waitress | ₹0 (open source) |
+| Database | SQLite (one local file) via SQLAlchemy | ₹0 |
+| Files | Local `data/uploads` folder | ₹0 |
+| OCR / images / PDF / QR | Tesseract, OpenCV, Pillow, pypdf, pypdfium2 | ₹0 |
+| Reports | openpyxl, reportlab | ₹0 |
+| Name matching | RapidFuzz | ₹0 |
+| Accounts, job queue | Built in (database + worker thread) | ₹0 |
+| Udemy / NPTEL / Coursera checks | The issuers' public certificate pages and files, no API key | ₹0 |
+| Internet | Only for issuer lookups; offline means *Needs review* | ₹0 extra |
+| Docker, GitHub, GitHub Actions | Optional; free tiers | ₹0 |
+| AI / LLM APIs | **Not used** | ₹0 |
+
+### Optional future upgrades (only with an approved budget)
+
+None of these is needed today.
+
+| Upgrade | Why | Free alternative | Approx. cost |
+|---|---|---|---|
+| PostgreSQL | Many simultaneous users on a central server | Self-hosted PostgreSQL | ₹0 self-hosted; managed ≈ $15–50/month |
+| Object storage | Servers without a persistent disk | Local disk / self-hosted MinIO | ≈ $0.02/GB/month |
+| College server / VPS | Access from anywhere | A college PC with `start_lan.bat` | VPS ≈ ₹400–1,500/month |
+| HTTPS | Needed once the app is reachable outside the LAN | Let's Encrypt (Caddy/certbot) | ₹0 |
+| Google / Microsoft sign-in | One login for staff | Local accounts | Usually ₹0 with existing Workspace/Entra |
+
+**Rule for this project:** before adding any feature with a recurring cost, report the service,
+why it is needed, the free alternative, the free-tier limits, the eventual cost and whether it can
+be postponed.
 
 ## Known limitations
-* **Coursera** has no public verification API. The checker reads the public verify page and its
-  preview image. It has **not yet been tested against live Coursera pages** (the development
-  environment could not reach coursera.org). If the page can't be read, the result is *Needs review*,
-  never *Fake*.
-* Other platforms get fake-site detection, but the name must be confirmed manually via the official link.
-* Google Drive / OneDrive links in a sheet only work when the file is shared publicly; otherwise
-  download the uploads folder as a ZIP and use *Certificate files*.
-* Names taken only from file names are treated as hints: a mismatch gives *Needs review*, not *Fake*.
-* Single-computer design: SQLite handles a department comfortably. For a whole university on one
-  server, use the PostgreSQL upgrade.
+
+* **NPTEL / SWAYAM:** built from public certificate layouts, with **mocked tests only**. The
+  development environment could not reach `nptel.ac.in`, and the official certificate-link format
+  could not be confirmed. Live behaviour must be checked with real certificates (see
+  `tests/fixtures/README.md`). Until then, unclear cases become *Needs review*.
+* **Coursera:** there is no public API. The verify page parser has **not been tested against live
+  Coursera pages**. Unreadable or unconfirmed pages become *Needs review*.
+* **Other platforms:** fake-site detection only. The name must be confirmed manually.
+* **Google Drive / OneDrive links** work only when shared publicly. Otherwise, upload the Drive
+  folder as a ZIP.
+* **Names taken only from file names** are hints. A mismatch gives *Needs review*, not *Fake*.
+* **Windows:** the `.bat` scripts and Windows-specific code paths have been reviewed but **not yet
+  run on a Windows machine**.
+* **Scale:** single-computer design. SQLite comfortably handles a department.

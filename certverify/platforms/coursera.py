@@ -24,12 +24,11 @@ from ..models import Record
 from ..net import Fetcher, FetchError, host_allowed
 from . import FOUND, NOT_FOUND, UNAVAILABLE, Lookup
 
-_META_RE = re.compile(
-    r'<meta[^>]+(?:property|name)=["\'](og:title|og:description|og:image|twitter:title|description)["\']'
-    r'[^>]*content=["\']([^"\']*)["\']', re.IGNORECASE)
-_META_RE_REV = re.compile(
-    r'<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:property|name)=["\']'
-    r'(og:title|og:description|og:image|twitter:title|description)["\']', re.IGNORECASE)
+_KEYS = r"(og:title|og:description|og:image|twitter:title|description)"
+_VAL = r"""(?:"([^"]*)"|'([^']*)')"""  # a double- or single-quoted attribute value
+_META_RE = re.compile(r"<meta[^>]+(?:property|name)=[\"']" + _KEYS + r"[\"'][^>]*content=" + _VAL, re.IGNORECASE)
+_META_RE_REV = re.compile(r"<meta[^>]+content=" + _VAL + r"[^>]*(?:property|name)=[\"']" + _KEYS + r"[\"']",
+                          re.IGNORECASE)
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
@@ -86,10 +85,10 @@ def lookup(fetcher: Fetcher, cid: str, url: str = "") -> Lookup:
 
     markup = resp.text
     meta: dict[str, str] = {}
-    for key, value in _META_RE.findall(markup):
-        meta.setdefault(key.lower(), html.unescape(value))
-    for value, key in _META_RE_REV.findall(markup):
-        meta.setdefault(key.lower(), html.unescape(value))
+    for key, dq, sq in _META_RE.findall(markup):
+        meta.setdefault(key.lower(), html.unescape(dq or sq))
+    for dq, sq, key in _META_RE_REV.findall(markup):
+        meta.setdefault(key.lower(), html.unescape(dq or sq))
     title = _TITLE_RE.search(markup)
     texts = [meta.get("og:title", ""), meta.get("twitter:title", ""),
              html.unescape(title.group(1)) if title else "", meta.get("og:description", "")]

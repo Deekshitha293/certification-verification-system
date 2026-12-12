@@ -64,7 +64,18 @@ def _safe_cell(value: Any) -> Any:
     return value
 
 
-def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
+def institution_lines(site: dict | None, job: dict[str, Any] | None = None) -> list[str]:
+    """Institution / department / class lines for report headers (all optional)."""
+    site = site or {}
+    lines = [site.get("institution_name", "")]
+    dept = " · ".join(x for x in (site.get("department", ""), site.get("academic_year", "")) if x)
+    lines.append(dept)
+    if job and job.get("class_section"):
+        lines.append(f"Class / section: {job['class_section']}")
+    return [ln for ln in lines if ln]
+
+
+def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any], site: dict | None = None) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -101,6 +112,10 @@ def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
     counts = _counts(results)
     summary.append(["Certificate verification report"])
     summary["A1"].font = Font(bold=True, size=14)
+    for line in institution_lines(site, job):
+        summary.append([line])
+    if job.get("is_demo"):
+        summary.append(["DEMO DATA - synthetic examples, not real students"])
     summary.append(["Batch", job.get("title", "")])
     summary.append(["Checked on (UTC)", job.get("created_at", "")])
     summary.append([])
@@ -135,6 +150,7 @@ def _pdf_styles():
         "body": ParagraphStyle("b", parent=base["BodyText"], fontSize=9, leading=12),
         "small": ParagraphStyle("s", parent=base["BodyText"], fontSize=7.5, leading=9.5),
         "muted": ParagraphStyle("m", parent=base["BodyText"], fontSize=8, textColor=colors.HexColor("#555555")),
+        "demo": ParagraphStyle("d", parent=base["BodyText"], fontSize=10, textColor=colors.HexColor("#B00000")),
     }
 
 
@@ -150,7 +166,38 @@ def _status_color(status: str):
     return colors.HexColor("#" + COLORS.get(status, "FFFFFF"))
 
 
-def to_pdf(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
+def _header(st: dict, title: str, job: dict[str, Any], site: dict | None, logo: bytes | None,
+            width_mm: float) -> list[Any]:
+    """Logo + institution name + department/year + class, then the report title."""
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Image, Spacer, Table, TableStyle
+
+    lines = institution_lines(site, job)
+    text = [_p(lines[0], st["h2"])] + [_p(ln, st["muted"]) for ln in lines[1:]] if lines else []
+    out: list[Any] = []
+    if logo or text:
+        cells: list[Any] = []
+        widths: list[float] = []
+        if logo:
+            img = Image(io.BytesIO(logo))
+            ratio = img.imageWidth / max(1, img.imageHeight)
+            h = 18 * mm
+            img.drawHeight, img.drawWidth = h, min(h * ratio, 45 * mm)
+            cells.append(img)
+            widths.append(img.drawWidth + 4 * mm)
+        cells.append(text or "")
+        widths.append(width_mm * mm - sum(widths))
+        t = Table([cells], colWidths=widths)
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
+        out += [t, Spacer(1, 4)]
+    out.append(_p(title, st["title"]))
+    if job.get("is_demo"):
+        out.append(_p("DEMO DATA - synthetic examples, not real students or real certificates.", st["demo"]))
+    return out
+
+
+def to_pdf(results: list[dict[str, Any]], job: dict[str, Any], site: dict | None = None,
+           logo: bytes | None = None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.units import mm
@@ -162,7 +209,7 @@ def to_pdf(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
                             topMargin=12 * mm, bottomMargin=12 * mm, title="Certificate verification report")
     counts = _counts(results)
     story: list[Any] = [
-        _p("Certificate verification report", st["title"]),
+        *_header(st, "Certificate verification report", job, site, logo, 273),
         _p(f"{job.get('title', '')} · checked {job.get('created_at', '')[:16].replace('T', ' ')} UTC", st["muted"]),
         Spacer(1, 6),
     ]
@@ -208,7 +255,7 @@ def to_pdf(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
-def item_pdf(r: dict[str, Any], job: dict[str, Any]) -> bytes:
+def item_pdf(r: dict[str, Any], job: dict[str, Any], site: dict | None = None, logo: bytes | None = None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
@@ -243,7 +290,7 @@ def item_pdf(r: dict[str, Any], job: dict[str, Any]) -> bytes:
     marks = {"pass": "OK", "fail": "FAKE", "review": "CHECK", "info": "Note"}
     checks = [[_p(marks.get(f["level"], f["level"]), st["body"]), _p(f["message"], st["body"])]
               for f in r["findings"]]
-    story: list[Any] = [_p("Certificate verification", st["title"]),
+    story: list[Any] = [*_header(st, "Certificate verification", job, site, logo, 178),
                         _p(f"Checked {job.get('created_at', '')[:16].replace('T', ' ')} UTC · "
                            f"generated {datetime.now().strftime('%Y-%m-%d %H:%M')}", st["muted"]),
                         Spacer(1, 8), banner, Spacer(1, 10), info]
@@ -256,6 +303,51 @@ def item_pdf(r: dict[str, Any], job: dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
+def class_summary_pdf(results: list[dict[str, Any]], job: dict[str, Any], site: dict | None = None,
+                      logo: bytes | None = None) -> bytes:
+    """One printable page per class: who submitted what and the final decision."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Spacer, Table, TableStyle
+
+    st = _pdf_styles()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
+                            topMargin=14 * mm, bottomMargin=14 * mm, title="Class certificate summary")
+    counts = _counts(results)
+    rows = sorted(results, key=lambda r: ((r.get("roll_number") or "~").lower(), (r["student_name"] or "").lower()))
+    data = [["#", "Roll no.", "Student", "Platform / course", "Result", "Note"]]
+    for i, r in enumerate(rows, 1):
+        official = r.get("official") or {}
+        course = official.get("course", "") or (r.get("on_certificate") or {}).get("course", "")
+        note = r.get("review_note") or r["summary"]
+        data.append([i, _p(r.get("roll_number", ""), st["small"]), _p(r["student_name"] or r["source"], st["small"]),
+                     _p(f"{r['platform']}\n{course}".strip(), st["small"]),
+                     _p(STATUS_LABELS.get(r["status"], r["status"] or "")
+                        + (" (teacher)" if r.get("review_status") else ""), st["small"]),
+                     _p(note[:220], st["small"])])
+    table = Table(data, colWidths=[8 * mm, 28 * mm, 38 * mm, 40 * mm, 22 * mm, 46 * mm], repeatRows=1)
+    style = [("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 8),
+             ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#999999")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8ECF2"))]
+    for i, r in enumerate(rows, 1):
+        style.append(("BACKGROUND", (4, i), (4, i), _status_color(r["status"])))
+    table.setStyle(TableStyle(style))
+    finalized = job.get("finalized_at") or ""
+    story: list[Any] = [
+        *_header(st, "Class certificate summary", job, site, logo, 182),
+        _p(f"Batch: {job.get('title', '')}", st["body"]),
+        _p(f"Total {len(results)} · Genuine {counts[GENUINE]} · Fake {counts[FAKE]} · "
+           f"Needs review {counts[REVIEW]}" + (f" · Finalized {finalized[:10]}" if finalized else ""), st["body"]),
+        Spacer(1, 6), table, Spacer(1, 18),
+        _p("Verified by: ______________________________     Signature: ____________________     "
+           "Date: ______________", st["body"]),
+    ]
+    doc.build(story)
+    return buf.getvalue()
+
+
 def preview_png(file_name: str, data: bytes, width: int = 1400) -> bytes | None:
     """Render the first page of an uploaded certificate as a PNG for on-screen review."""
     from PIL import Image
@@ -264,12 +356,15 @@ def preview_png(file_name: str, data: bytes, width: int = 1400) -> bytes | None:
         if data[:5] == b"%PDF-" or file_name.lower().endswith(".pdf"):
             import pypdfium2 as pdfium
 
-            pdf = pdfium.PdfDocument(data)
-            try:
-                page = pdf[0]
-                img = page.render(scale=min(3.0, width / max(1, page.get_width()))).to_pil()
-            finally:
-                pdf.close()
+            from .extract import PDFIUM_LOCK
+
+            with PDFIUM_LOCK:
+                pdf = pdfium.PdfDocument(data)
+                try:
+                    page = pdf[0]
+                    img = page.render(scale=min(3.0, width / max(1, page.get_width()))).to_pil()
+                finally:
+                    pdf.close()
         else:
             Image.MAX_IMAGE_PIXELS = 60_000_000
             img = Image.open(io.BytesIO(data))
