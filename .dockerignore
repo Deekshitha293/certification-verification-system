@@ -1,8 +1,11 @@
 .git
 .github
 tests
+data
 instance
 **/__pycache__
 .venv
 *.db
 .env
+*.zip
+*.xlsx

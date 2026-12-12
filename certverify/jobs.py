@@ -1,63 +1,221 @@
-"""Background processing of batches."""
+"""Local background processing (no Redis/Celery needed).
+
+Batches are stored in the database as a queue: every certificate is an item in
+state "pending" until it is checked, and uploaded files live in local storage.
+A worker claims a job with a time-limited lease, checks its pending items and
+renews the lease as it goes. Because everything is persisted:
+
+* a restart resumes unfinished batches (the lease simply expires),
+* the worker can run inside the web process (default) or as a separate process
+  (`python run.py worker`), several at once if needed,
+* re-checking one certificate is just "mark it pending and queue the job".
+
+At institutional scale this can be swapped for Redis + RQ/Celery behind the
+same `JobService.submit` call; that is an optional upgrade, not a requirement.
+"""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
-import uuid
+import os
+import socket
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from .db import DONE, FAILED, Database
+import cv2
+
+from .db import CHECKED, DONE, FAILED, PENDING, Database, new_job_id, now
 from .engine import Context, finalize_batch, verify
 from .models import Result, Submission
 from .net import Fetcher
+from .storage import Storage, StorageError, make_key
 
 log = logging.getLogger(__name__)
 
+LEASE_SECONDS = 45  # an interrupted batch is resumed this long after its worker stopped
+HEARTBEAT_SECONDS = 15
 
-class JobRunner:
-    def __init__(self, db: Database, fetcher: Fetcher, worker_threads: int = 6, inline: bool = False) -> None:
+
+class JobService:
+    def __init__(self, db: Database, storage: Storage, fetcher: Fetcher, worker_threads: int = 4,
+                 keep_files: bool = True) -> None:
         self.db = db
+        self.storage = storage
         self.fetcher = fetcher
         self.worker_threads = max(1, worker_threads)
-        self.inline = inline
-        self._jobs = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
+        self.keep_files = keep_files
+        self.wakeup = threading.Event()
+        self.worker_id = f"{socket.gethostname()}-{os.getpid()}"
 
-    def submit(self, kind: str, title: str, submissions: list[Submission], notes: list[str]) -> str:
-        job_id = uuid.uuid4().hex
-        self.db.create_job(job_id, kind, title, len(submissions), notes)
-        if self.inline:
-            self._run(job_id, submissions)
-        else:
-            self._jobs.submit(self._run, job_id, submissions)
+    # ------------------------------------------------------------ submitting
+    def submit(self, user_id: int | None, kind: str, title: str, submissions: list[Submission],
+               notes: list[str]) -> str:
+        job_id = new_job_id()
+        rows = []
+        for i, s in enumerate(submissions):
+            key = None
+            if s.file_bytes:
+                key = make_key(job_id, i, s.file_name)
+                self.storage.put(key, s.file_bytes)
+            rows.append(dict(source=s.source[:300], student_name=s.student_name[:200],
+                             student_email=s.student_email[:254], roll_number=s.roll_number[:100],
+                             claimed_course=s.claimed_course[:300], link=s.link[:2000],
+                             file_name=s.file_name[:300], file_key=key, name_from_filename=s.name_from_filename))
+        self.db.create_job(job_id, user_id, kind, title, notes, rows)
+        self.wakeup.set()
         return job_id
 
-    def _run(self, job_id: str, submissions: list[Submission]) -> None:
-        ctx = Context(self.fetcher)
+    def recheck(self, job_id: str, idx: int | None = None) -> None:
+        """Check one item (or every item) again, e.g. after the issuer was unreachable."""
+        targets = [self.db.get_item(job_id, idx)] if idx is not None else self.db.all_items(job_id)
+        for item in filter(None, targets):
+            self.db.update_item(job_id, item["idx"], state=PENDING)
+        self.db.requeue_job(job_id)
+        self.wakeup.set()
+
+    def delete(self, job_id: str) -> None:
+        self.db.delete_job(job_id)
         try:
-            results: list[Result] = [None] * len(submissions)  # type: ignore[list-item]
+            self.storage.delete_prefix(job_id)
+        except StorageError:
+            log.warning("could not delete files of job %s", job_id)
 
-            def work(i: int) -> None:
-                r = verify(submissions[i], ctx, index=i)
-                submissions[i].file_bytes = None  # free memory early
-                results[i] = r
-                self.db.save_result(job_id, i, r.status, r.to_dict())
+    def purge_expired(self, days: int) -> int:
+        expired = self.db.jobs_older_than(days)
+        for job_id in expired:
+            self.delete(job_id)
+        return len(expired)
 
-            if self.inline or self.worker_threads == 1:
-                for i in range(len(submissions)):
-                    work(i)
-            else:
-                with ThreadPoolExecutor(max_workers=self.worker_threads, thread_name_prefix="verify") as pool:
-                    list(pool.map(work, range(len(submissions))))
+    # ------------------------------------------------------------ working
+    def run_pending(self) -> bool:
+        """Process one queued job if there is one. Returns True if work was done."""
+        job_id = self.db.claim_job(self.worker_id, LEASE_SECONDS)
+        if not job_id:
+            return False
+        stop = threading.Event()
 
-            def history(platform: str, cid: str) -> list[dict]:
-                return self.db.history(platform, cid, exclude_job=job_id)
+        def heartbeat() -> None:
+            while not stop.wait(HEARTBEAT_SECONDS):
+                self.db.renew_lease(job_id, self.worker_id, LEASE_SECONDS)
 
-            finalize_batch(results, history)
-            for r in results:
-                self.db.save_result(job_id, r.index, r.status, r.to_dict(), count=False)
-                if r.certificate_id and r.student_name:
-                    self.db.register(r.platform, r.certificate_id, r.student_name, job_id, r.source)
+        threading.Thread(target=heartbeat, name="lease-heartbeat", daemon=True).start()
+        try:
+            self._process(job_id)
             self.db.finish_job(job_id, DONE)
+            if self.db.pending_items(job_id):  # "Check again" pressed during finalisation
+                self.db.requeue_job(job_id)
         except Exception:
             log.exception("job %s failed", job_id)
-            self.db.finish_job(job_id, FAILED, "Processing failed unexpectedly. Please try again.")
+            self.db.finish_job(job_id, FAILED, "Processing failed unexpectedly. Use 'Check again' to retry.")
+        finally:
+            stop.set()
+        return True
+
+    def _process(self, job_id: str) -> None:
+        ctx = Context(self.fetcher)
+        pending = self.db.pending_items(job_id)
+
+        def work(item: dict) -> None:
+            data = None
+            if item["file_key"]:
+                try:
+                    data = self.storage.get(item["file_key"])
+                except StorageError:
+                    log.warning("job %s item %d: stored file missing", job_id, item["idx"])
+            sub = Submission(source=item["source"], student_name=item["student_name"],
+                             student_email=item["student_email"], roll_number=item["roll_number"],
+                             claimed_course=item["claimed_course"], link=item["link"],
+                             file_name=item["file_name"], file_bytes=data,
+                             name_from_filename=bool(item["name_from_filename"]))
+            artifacts: dict = {}
+            result = verify(sub, ctx, index=item["idx"], artifacts=artifacts)
+            if data is None and item["file_key"]:
+                result.add("review", "FILE_MISSING", "The uploaded file is no longer stored; it could not be checked.")
+            official_key = self._save_official(job_id, item["idx"], artifacts.get("official_image"))
+            payload = result.to_dict()
+            self.db.update_item(job_id, item["idx"], state=CHECKED, auto_status=result.status,
+                                base_result=_dumps(payload), result=_dumps(payload),
+                                official_image_key=official_key, checked_at=now())
+
+        # Loop: a teacher may press "Check again" on an item while this job runs.
+        while pending:
+            with ThreadPoolExecutor(max_workers=self.worker_threads, thread_name_prefix="verify") as pool:
+                list(pool.map(work, pending))
+            pending = self.db.pending_items(job_id)
+        self._finalize(job_id)
+
+    def _save_official(self, job_id: str, idx: int, image: object) -> str | None:
+        if image is None or not self.keep_files:
+            return None
+        ok, jpg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            return None
+        key = make_key(job_id, idx, "x.jpg", suffix="official")
+        self.storage.put(key, jpg.tobytes())
+        return key
+
+    def _finalize(self, job_id: str) -> None:
+        """Batch-level checks (duplicates, seen before) from the stored per-item results."""
+        rows = [r for r in self.db.all_items(job_id) if r["state"] == CHECKED and r["base_result"]]
+        results = [Result.from_dict(_loads(r["base_result"])) for r in rows]
+
+        def history(platform: str, cid: str) -> list[dict]:
+            return self.db.history(platform, cid, exclude_job=job_id)
+
+        finalize_batch(results, history)
+        for r in results:
+            self.db.update_item(job_id, r.index, auto_status=r.status, result=_dumps(r.to_dict()))
+        self.db.register(job_id, [dict(platform=r.platform, cert_id=r.certificate_id,
+                                       student_name=r.student_name, source=r.source)
+                                  for r in results if r.certificate_id and r.student_name])
+        if not self.keep_files:
+            for row in rows:
+                if row["file_key"]:
+                    self.db.update_item(job_id, row["idx"], file_key=None)
+            with contextlib.suppress(StorageError):
+                self.storage.delete_prefix(job_id)
+
+
+class Worker(threading.Thread):
+    """Background thread that keeps processing queued jobs."""
+
+    def __init__(self, service: JobService, poll_seconds: float = 3.0) -> None:
+        super().__init__(name="certverify-worker", daemon=True)
+        self.service = service
+        self.poll_seconds = poll_seconds
+        self.stopping = threading.Event()
+
+    def run(self) -> None:
+        log.info("background worker started (%s)", self.service.worker_id)
+        while not self.stopping.is_set():
+            try:
+                busy = self.service.run_pending()
+            except Exception:
+                log.exception("worker loop error")
+                busy = False
+            if not busy:
+                self.service.wakeup.wait(self.poll_seconds)
+                self.service.wakeup.clear()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.service.wakeup.set()
+
+
+def _dumps(data: dict) -> str:
+    return json.dumps(data)
+
+
+def _loads(text: str) -> dict:
+    return json.loads(text)
+
+
+def drain(service: JobService) -> None:
+    """Process everything queued, synchronously (tests and CLI)."""
+    while service.run_pending():
+        pass
+
+
+__all__ = ["JobService", "Worker", "drain"]

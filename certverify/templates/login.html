@@ -4,9 +4,13 @@
 <form class="card narrow" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <h1>Sign in</h1>
+  <label class="field">E-mail
+    <input type="email" name="email" value="{{ email }}" required autofocus autocomplete="username">
+  </label>
   <label class="field">Password
-    <input type="password" name="password" required autofocus autocomplete="current-password">
+    <input type="password" name="password" required autocomplete="current-password">
   </label>
   <button class="btn primary" type="submit">Sign in</button>
+  <p class="small muted">No account? Ask the administrator of this computer to create one for you.</p>
 </form>
 {% endblock %}

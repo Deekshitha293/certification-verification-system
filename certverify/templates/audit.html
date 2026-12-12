@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Activity log · Certificate Verification{% endblock %}
+{% block content %}
+<h1>Activity log</h1>
+<p class="muted">Sign-ins, uploads, teacher decisions, downloads and account changes (latest 300).</p>
+<div class="tablewrap"><table class="results">
+  <thead><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Details</th><th>IP</th></tr></thead>
+  <tbody>
+  {% for e in entries %}
+    <tr><td>{{ e.at[:19].replace('T', ' ') }}</td><td>{{ e.user_email or '—' }}</td><td>{{ e.action }}</td>
+        <td class="sub">{{ e.detail }}</td><td class="sub">{{ e.ip }}</td></tr>
+  {% else %}<tr><td colspan="5">No activity yet.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% endblock %}

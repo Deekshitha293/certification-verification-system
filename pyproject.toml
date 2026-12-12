@@ -2,7 +2,7 @@
 name = "certverify"
 version = "1.0.0"
 description = "Detect fake online-course certificates (Udemy, Coursera, ...) submitted by students."
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -10,7 +10,7 @@ markers = ["online: needs internet access to the issuers (deselect with -m 'not 
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]

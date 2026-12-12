@@ -6,7 +6,7 @@
   <div class="jobhead">
     <div>
       <h1>{{ job.title }}</h1>
-      <p class="muted small">Started {{ job.created_at[:16].replace('T', ' ') }} UTC</p>
+      <p class="muted small">Started {{ job.created_at[:16].replace('T', ' ') }} UTC{% if job.owner_name %} by {{ job.owner_name }}{% endif %}</p>
     </div>
     <div class="downloads" aria-label="Download results">
       <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='xlsx') }}">⬇ Excel</a>
@@ -27,6 +27,7 @@
     <button class="stat FAKE" data-filter="FAKE"><span class="n" data-count="FAKE">0</span>Fake</button>
     <button class="stat REVIEW" data-filter="REVIEW"><span class="n" data-count="REVIEW">0</span>Needs review</button>
   </div>
+  <p class="small muted" id="reviewed-note"></p>
 
   {% if job.notes %}
   <details class="notes"><summary>About this upload</summary>
@@ -36,6 +37,16 @@
 
   <div class="toolbar">
     <input type="search" id="search" placeholder="Search name, roll number, ID…" aria-label="Search results">
+    <div class="toolbar-actions">
+      <form method="post" action="{{ url_for('main.job_recheck', job_id=job.id) }}" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn" type="submit" title="Useful when a platform was unreachable">↻ Check 'Needs review' again</button>
+      </form>
+      <form method="post" action="{{ url_for('main.job_delete', job_id=job.id) }}" class="inline" data-confirm="Delete this batch, its results and all uploaded certificate files? This cannot be undone.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn danger" type="submit">Delete batch</button>
+      </form>
+    </div>
   </div>
   <div class="tablewrap">
     <table class="results" id="results">

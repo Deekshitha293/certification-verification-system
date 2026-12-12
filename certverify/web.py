@@ -1,10 +1,11 @@
-"""HTTP routes."""
+"""HTTP routes for teachers: upload, results, review, reports."""
 
 from __future__ import annotations
 
 import csv
-import hmac
 import io
+import json
+import os
 import re
 from typing import Any
 
@@ -14,66 +15,45 @@ from flask import (
     abort,
     current_app,
     flash,
+    g,
     jsonify,
     redirect,
     render_template,
     request,
-    session,
     url_for,
 )
 from flask_wtf.csrf import CSRFError
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from . import reports
+from .auth import audit
 from .batch import TEMPLATE_HEADERS, BatchError, collect_files, parse_sheet
-from .extract import SUPPORTED_EXT, tesseract_available
+from .db import CHECKED, RUNNING, Database, now
+from .extract import PDF_EXT, SUPPORTED_EXT, tesseract_available
+from .jobs import JobService
 from .models import FAKE, GENUINE, REVIEW, STATUS_LABELS, Submission
+from .storage import StorageError
 
 bp = Blueprint("main", __name__)
 
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
+_IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                ".bmp": "image/bmp", ".tif": "image/tiff", ".tiff": "image/tiff", ".pdf": "application/pdf"}
 
 
-def db():
+def db() -> Database:
     return current_app.extensions["db"]
 
 
-def runner():
-    return current_app.extensions["runner"]
+def jobs() -> JobService:
+    return current_app.extensions["jobs"]
 
 
-# ------------------------------------------------------------------ access control
-
-@bp.before_app_request
-def require_login() -> Any:
-    password = current_app.config.get("ACCESS_PASSWORD")
-    if not password or request.endpoint in ("main.login", "main.healthz", "static"):
-        return None
-    if not session.get("authenticated"):
-        return redirect(url_for("main.login", next=request.full_path if request.method == "GET" else None))
-    return None
+def is_admin() -> bool:
+    return bool(g.user and g.user["role"] == "admin")
 
 
-@bp.route("/login", methods=["GET", "POST"])
-def login() -> Any:
-    if request.method == "POST":
-        password = current_app.config.get("ACCESS_PASSWORD", "")
-        given = request.form.get("password", "")
-        if password and hmac.compare_digest(given.encode(), password.encode()):
-            session.clear()
-            session["authenticated"] = True
-            session.permanent = True
-            target = request.args.get("next") or ""
-            return redirect(target if target.startswith("/") and not target.startswith("//") else url_for("main.index"))
-        flash("Wrong password.", "error")
-    return render_template("login.html")
-
-
-@bp.route("/logout", methods=["POST"])
-def logout() -> Any:
-    session.clear()
-    return redirect(url_for("main.login"))
-
+# ------------------------------------------------------------------ headers
 
 @bp.after_app_request
 def security_headers(resp: Response) -> Response:
@@ -85,9 +65,76 @@ def security_headers(resp: Response) -> Response:
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if g.get("user"):
+        resp.headers.setdefault("Cache-Control", "no-store")  # pages contain student data
     if current_app.config.get("ENABLE_HSTS"):
         resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return resp
+
+
+# ------------------------------------------------------------------ helpers
+
+def item_view(row: dict, users_by_id: dict[int, str] | None = None) -> dict[str, Any]:
+    """Merge a stored item with its automatic result and the teacher's decision."""
+    result = json.loads(row["result"]) if row.get("result") else None
+    base = {
+        "index": row["idx"], "source": row["source"], "student_name": row["student_name"],
+        "student_email": row["student_email"], "roll_number": row["roll_number"],
+        "file_name": row["file_name"], "input_link": row["link"], "platform": "", "certificate_id": "",
+        "verification_url": "", "official": None, "on_certificate": {}, "findings": [], "summary": "",
+        "status": None,
+    }
+    if result:
+        base.update({k: v for k, v in result.items() if k in base})
+    checked = row["state"] == CHECKED and result is not None
+    auto = row["auto_status"] if checked else None
+    final = row["review_status"] or auto
+    base.update(
+        state=row["state"], checked=checked, auto_status=auto,
+        auto_label=STATUS_LABELS.get(auto, "Checking…") if auto else "Checking…",
+        review_status=row["review_status"], review_note=row["review_note"] or "",
+        reviewed_at=row["reviewed_at"] or "",
+        reviewed_by=(users_by_id or {}).get(row["reviewed_by"], "") if row["reviewed_by"] else "",
+        status=final, status_label=STATUS_LABELS.get(final, "Checking…") if final else "Checking…",
+        has_file=bool(row["file_key"]), has_official=bool(row["official_image_key"]),
+    )
+    return base
+
+
+def _users_by_id() -> dict[int, str]:
+    return {u["id"]: u["name"] for u in db().list_users()}
+
+
+def job_or_404(job_id: str) -> dict[str, Any]:
+    if not _JOB_ID.match(job_id):
+        abort(404)
+    job = db().get_job(job_id)
+    if not job:
+        abort(404)
+    if not is_admin() and job["created_by"] != g.user["id"]:
+        abort(404)  # do not reveal that the batch exists
+    return job
+
+
+def item_or_404(job_id: str, idx: int) -> tuple[dict, dict]:
+    job = job_or_404(job_id)
+    row = db().get_item(job_id, idx)
+    if not row:
+        abort(404)
+    return job, row
+
+
+def _limits() -> dict[str, int]:
+    cfg = current_app.config
+    return dict(max_files=cfg["MAX_FILES_PER_BATCH"],
+                max_unzipped_bytes=cfg["MAX_ZIP_UNCOMPRESSED_MB"] * 1024 * 1024,
+                max_file_bytes=cfg["MAX_SINGLE_FILE_MB"] * 1024 * 1024)
+
+
+def _submit(kind: str, title: str, subs: list[Submission], notes: list[str]) -> Any:
+    job_id = jobs().submit(g.user["id"], kind, title, subs, notes)
+    audit("batch_created", f"{job_id} {kind} {len(subs)} item(s)")
+    return redirect(url_for("main.job_page", job_id=job_id))
 
 
 # ------------------------------------------------------------------ pages
@@ -95,7 +142,8 @@ def security_headers(resp: Response) -> Response:
 @bp.route("/")
 def index() -> Any:
     return render_template("index.html", ocr=tesseract_available(),
-                           accept_files=",".join(sorted(SUPPORTED_EXT | {".zip"})))
+                           accept_files=",".join(sorted(SUPPORTED_EXT | {".zip"})),
+                           accept_single=",".join(sorted(SUPPORTED_EXT)))
 
 
 @bp.route("/healthz")
@@ -105,9 +153,9 @@ def healthz() -> Any:
 
 @bp.route("/history")
 def history() -> Any:
-    return render_template("history.html", jobs=db().recent_jobs(), labels=STATUS_LABELS,
-                           GENUINE=GENUINE, FAKE=FAKE, REVIEW=REVIEW,
-                           retention=current_app.config["RETENTION_DAYS"])
+    owner = None if is_admin() else g.user["id"]
+    return render_template("history.html", jobs=db().list_jobs(owner), labels=STATUS_LABELS,
+                           GENUINE=GENUINE, FAKE=FAKE, REVIEW=REVIEW)
 
 
 @bp.route("/template.csv")
@@ -118,13 +166,6 @@ def template_csv() -> Any:
                     headers={"Content-Disposition": "attachment; filename=certificate-form-template.csv"})
 
 
-def _limits() -> dict[str, int]:
-    cfg = current_app.config
-    return dict(max_files=cfg["MAX_FILES_PER_BATCH"],
-                max_unzipped_bytes=cfg["MAX_ZIP_UNCOMPRESSED_MB"] * 1024 * 1024,
-                max_file_bytes=cfg["MAX_SINGLE_FILE_MB"] * 1024 * 1024)
-
-
 @bp.route("/check/single", methods=["POST"])
 def check_single() -> Any:
     link = request.form.get("link", "").strip()[:2000]
@@ -132,23 +173,20 @@ def check_single() -> Any:
     upload = request.files.get("certificate")
     file_name, data = "", None
     if upload and upload.filename:
-        file_name = upload.filename
+        file_name = os.path.basename(upload.filename)
         data = upload.read()
-        ext = file_name.lower()[file_name.rfind("."):] if "." in file_name else ""
-        if ext not in SUPPORTED_EXT:
+        if os.path.splitext(file_name.lower())[1] not in SUPPORTED_EXT:
             flash("Upload a PDF or an image (PNG/JPG) of the certificate.", "error")
-            return redirect(url_for("main.index"))
+            return redirect(url_for("main.index", tab="single"))
         if len(data) > _limits()["max_file_bytes"]:
             flash("That file is too large.", "error")
-            return redirect(url_for("main.index"))
+            return redirect(url_for("main.index", tab="single"))
     if not link and not data:
         flash("Paste the certificate's verification link or upload the certificate file.", "error")
-        return redirect(url_for("main.index"))
+        return redirect(url_for("main.index", tab="single"))
     sub = Submission(source=file_name or "Single check", student_name=name, link=link,
                      file_name=file_name, file_bytes=data)
-    title = f"Single check: {name or file_name or link[:60]}"
-    job_id = runner().submit("single", title, [sub], [])
-    return redirect(url_for("main.job_page", job_id=job_id))
+    return _submit("single", f"Single check: {name or file_name or link[:60]}", [sub], [])
 
 
 @bp.route("/check/sheet", methods=["POST"])
@@ -162,8 +200,7 @@ def check_sheet() -> Any:
     except BatchError as exc:
         flash(str(exc), "error")
         return redirect(url_for("main.index", tab="batch"))
-    job_id = runner().submit("sheet", f"Responses sheet: {upload.filename}", subs, info.describe())
-    return redirect(url_for("main.job_page", job_id=job_id))
+    return _submit("sheet", f"Responses sheet: {os.path.basename(upload.filename)}", subs, info.describe())
 
 
 @bp.route("/check/files", methods=["POST"])
@@ -181,30 +218,48 @@ def check_files() -> Any:
     if any(s.name_from_filename for s in subs):
         notes.append("Student names were taken from file names (Google Forms format 'file - Name').")
     notes += [f"Skipped {s}" for s in skipped]
-    title = f"Certificate files: {uploads[0][0]}" + (f" and {len(uploads) - 1} more" if len(uploads) > 1 else "")
-    job_id = runner().submit("files", title, subs, notes)
-    return redirect(url_for("main.job_page", job_id=job_id))
-
-
-def _job_or_404(job_id: str) -> dict[str, Any]:
-    if not _JOB_ID.match(job_id):
-        abort(404)
-    job = db().get_job(job_id)
-    if not job:
-        abort(404)
-    return job
+    first = os.path.basename(uploads[0][0])
+    title = f"Certificate files: {first}" + (f" and {len(uploads) - 1} more" if len(uploads) > 1 else "")
+    return _submit("files", title, subs, notes)
 
 
 @bp.route("/jobs/<job_id>")
 def job_page(job_id: str) -> Any:
-    job = _job_or_404(job_id)
-    return render_template("job.html", job=job)
+    return render_template("job.html", job=job_or_404(job_id))
 
 
 @bp.route("/api/jobs/<job_id>")
 def job_api(job_id: str) -> Any:
-    job = _job_or_404(job_id)
-    return jsonify(job=job, results=db().get_results(job_id))
+    job = job_or_404(job_id)
+    names = _users_by_id()
+    return jsonify(job=job, results=[item_view(r, names) for r in db().all_items(job_id)])
+
+
+@bp.route("/jobs/<job_id>/recheck", methods=["POST"])
+def job_recheck(job_id: str) -> Any:
+    job_or_404(job_id)
+    targets = [r for r in db().all_items(job_id) if r["auto_status"] == REVIEW and not r["review_status"]]
+    for r in targets:
+        db().update_item(job_id, r["idx"], state="pending")
+    if targets:
+        db().requeue_job(job_id)
+        jobs().wakeup.set()
+    audit("batch_recheck", f"{job_id} {len(targets)} item(s)")
+    flash(f"Checking {len(targets)} 'Needs review' certificate(s) again." if targets
+          else "Nothing to check again: no unreviewed 'Needs review' results.", "message")
+    return redirect(url_for("main.job_page", job_id=job_id))
+
+
+@bp.route("/jobs/<job_id>/delete", methods=["POST"])
+def job_delete(job_id: str) -> Any:
+    job = job_or_404(job_id)
+    if job["status"] == RUNNING:
+        flash("Wait until the batch has finished before deleting it.", "error")
+        return redirect(url_for("main.job_page", job_id=job_id))
+    jobs().delete(job_id)
+    audit("batch_deleted", f"{job_id} {job['title']}")
+    flash("The batch, its results and its uploaded files were deleted.", "message")
+    return redirect(url_for("main.history"))
 
 
 def _download(data: bytes, mimetype: str, filename: str) -> Response:
@@ -214,9 +269,11 @@ def _download(data: bytes, mimetype: str, filename: str) -> Response:
 
 @bp.route("/jobs/<job_id>/report.<fmt>")
 def job_report(job_id: str, fmt: str) -> Any:
-    job = _job_or_404(job_id)
-    results = db().get_results(job_id)
+    job = job_or_404(job_id)
+    names = _users_by_id()
+    results = [item_view(r, names) for r in db().all_items(job_id) if r["state"] == CHECKED]
     stamp = job["created_at"][:10]
+    audit("report_downloaded", f"{job_id} {fmt}")
     if fmt == "xlsx":
         return _download(reports.to_xlsx(results, job),
                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -230,21 +287,97 @@ def job_report(job_id: str, fmt: str) -> Any:
 
 @bp.route("/jobs/<job_id>/items/<int:idx>")
 def item_page(job_id: str, idx: int) -> Any:
-    job = _job_or_404(job_id)
-    result = db().get_result(job_id, idx)
-    if not result:
-        abort(404)
-    return render_template("item.html", job=job, r=result, labels=STATUS_LABELS)
+    job, row = item_or_404(job_id, idx)
+    total = job["total"]
+    return render_template("item.html", job=job, r=item_view(row, _users_by_id()), labels=STATUS_LABELS,
+                           prev_idx=idx - 1 if idx > 0 else None, next_idx=idx + 1 if idx + 1 < total else None)
+
+
+@bp.route("/jobs/<job_id>/items/<int:idx>/review", methods=["POST"])
+def item_review(job_id: str, idx: int) -> Any:
+    _, row = item_or_404(job_id, idx)
+    decision = request.form.get("decision", "")
+    note = request.form.get("note", "").strip()[:2000]
+    if decision == "clear":
+        db().update_item(job_id, idx, review_status=None, review_note="", reviewed_by=None, reviewed_at=None)
+        audit("review_cleared", f"{job_id}/{idx}")
+        flash("Teacher decision removed; the automatic result applies again.", "message")
+    elif decision in (GENUINE, FAKE):
+        overriding = row["auto_status"] in (GENUINE, FAKE) and row["auto_status"] != decision
+        if overriding and len(note) < 10:
+            flash("Overriding the automatic result needs a short reason (at least 10 characters).", "error")
+            return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
+        db().update_item(job_id, idx, review_status=decision, review_note=note, reviewed_by=g.user["id"],
+                         reviewed_at=now())
+        audit("review_set", f"{job_id}/{idx} {row['auto_status']} -> {decision}")
+        flash(f"Marked as {STATUS_LABELS[decision]}.", "message")
+    else:
+        abort(400)
+    if request.form.get("go") == "next" and idx + 1 < db().get_job(job_id)["total"]:
+        return redirect(url_for("main.item_page", job_id=job_id, idx=idx + 1))
+    return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
+
+
+@bp.route("/jobs/<job_id>/items/<int:idx>/recheck", methods=["POST"])
+def item_recheck(job_id: str, idx: int) -> Any:
+    item_or_404(job_id, idx)
+    jobs().recheck(job_id, idx)
+    audit("item_recheck", f"{job_id}/{idx}")
+    flash("Checking this certificate again…", "message")
+    return redirect(url_for("main.job_page", job_id=job_id))
 
 
 @bp.route("/jobs/<job_id>/items/<int:idx>.pdf")
 def item_report(job_id: str, idx: int) -> Any:
-    job = _job_or_404(job_id)
-    result = db().get_result(job_id, idx)
-    if not result:
+    job, row = item_or_404(job_id, idx)
+    r = item_view(row, _users_by_id())
+    if not r["checked"]:
         abort(404)
-    safe = re.sub(r"[^A-Za-z0-9]+", "-", result["student_name"] or result["source"]).strip("-")[:40] or "certificate"
-    return _download(reports.item_pdf(result, job), "application/pdf", f"verification-{safe}.pdf")
+    safe = re.sub(r"[^A-Za-z0-9]+", "-", r["student_name"] or r["source"]).strip("-")[:40] or "certificate"
+    return _download(reports.item_pdf(r, job), "application/pdf", f"verification-{safe}.pdf")
+
+
+@bp.route("/jobs/<job_id>/items/<int:idx>/preview.png")
+def item_preview(job_id: str, idx: int) -> Any:
+    """First page of the uploaded certificate, re-rendered as PNG (never served raw)."""
+    _, row = item_or_404(job_id, idx)
+    if not row["file_key"]:
+        abort(404)
+    try:
+        data = current_app.extensions["storage"].get(row["file_key"])
+    except StorageError:
+        abort(404)
+    png = reports.preview_png(row["file_name"], data)
+    if png is None:
+        abort(404)
+    return Response(png, mimetype="image/png", headers={"Cache-Control": "private, no-store"})
+
+
+@bp.route("/jobs/<job_id>/items/<int:idx>/official.jpg")
+def item_official(job_id: str, idx: int) -> Any:
+    _, row = item_or_404(job_id, idx)
+    if not row["official_image_key"]:
+        abort(404)
+    try:
+        data = current_app.extensions["storage"].get(row["official_image_key"])
+    except StorageError:
+        abort(404)
+    return Response(data, mimetype="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+@bp.route("/jobs/<job_id>/items/<int:idx>/original")
+def item_original(job_id: str, idx: int) -> Any:
+    _, row = item_or_404(job_id, idx)
+    if not row["file_key"]:
+        abort(404)
+    try:
+        data = current_app.extensions["storage"].get(row["file_key"])
+    except StorageError:
+        abort(404)
+    ext = os.path.splitext(row["file_name"].lower())[1]
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", row["file_name"])[:80] or f"certificate{ext}"
+    audit("file_downloaded", f"{job_id}/{idx}")
+    return _download(data, _IMAGE_TYPES.get(ext, "application/octet-stream"), safe)
 
 
 # ------------------------------------------------------------------ errors
@@ -262,13 +395,22 @@ def csrf_error(_: Exception) -> Any:
     return redirect(url_for("main.index"))
 
 
+@bp.app_errorhandler(403)
+def forbidden(_: Exception) -> Any:
+    return render_template("error.html", title="Not allowed",
+                           message="Only administrators can open this page."), 403
+
+
 @bp.app_errorhandler(404)
 def not_found(_: Exception) -> Any:
     return render_template("error.html", title="Not found",
-                           message="This page or batch does not exist (old batches are deleted automatically)."), 404
+                           message="This page or batch does not exist, or it belongs to another user."), 404
 
 
 @bp.app_errorhandler(500)
 def server_error(_: Exception) -> Any:
     return render_template("error.html", title="Something went wrong",
                            message="An unexpected error occurred. Please try again."), 500
+
+
+__all__ = ["bp", "item_view", "PDF_EXT"]

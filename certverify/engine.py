@@ -138,13 +138,15 @@ def visual_compare(official: np.ndarray, uploaded: np.ndarray, platform: str) ->
 
 # ---------------------------------------------------------------- main entry
 
-def verify(sub: Submission, ctx: Context, index: int = 0) -> Result:
+def verify(sub: Submission, ctx: Context, index: int = 0, artifacts: dict | None = None) -> Result:
+    """Check one submission. If `artifacts` is given it receives extra outputs
+    (currently "official_image": the issuer's copy, for side-by-side review)."""
     r = Result(index=index, source=sub.source, student_name=sub.student_name.strip(),
                student_email=sub.student_email, roll_number=sub.roll_number,
                file_name=sub.file_name, input_link=sub.link.strip())
     started = time.monotonic()
     try:
-        _verify(sub, ctx, r)
+        _verify(sub, ctx, r, artifacts if artifacts is not None else {})
     except Exception:  # never let one bad certificate break a whole batch
         log.exception("verification crashed for item %d", index)
         r.add(WARN, "INTERNAL", "Something went wrong while checking this certificate. Please check it manually.")
@@ -153,7 +155,7 @@ def verify(sub: Submission, ctx: Context, index: int = 0) -> Result:
     return r
 
 
-def _verify(sub: Submission, ctx: Context, r: Result) -> None:
+def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
     ex: Extracted | None = None
     file_bytes, file_name = sub.file_bytes, sub.file_name
 
@@ -239,6 +241,8 @@ def _verify(sub: Submission, ctx: Context, r: Result) -> None:
         r.add(WARN, "UNAVAILABLE", f"{lookup.detail} Open the verification link to check manually.")
         return
 
+    if lookup.image is not None:
+        artifacts["official_image"] = lookup.image
     _compare_with_official(platform, lookup, ex, sub, ctx, r, chosen)
 
 

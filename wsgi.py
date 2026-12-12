@@ -1,8 +1,8 @@
-"""WSGI entry point: `gunicorn wsgi:app`."""
+"""WSGI entry point for Linux servers: `gunicorn -c gunicorn.conf.py wsgi:app`.
+On a laptop or Windows PC use `python run.py` instead."""
 
 from certverify import create_app
+from certverify.config import load_dotenv
 
+load_dotenv()
 app = create_app()
-
-if __name__ == "__main__":  # local development only; use gunicorn in production
-    app.run(host="127.0.0.1", port=5000, debug=False)

@@ -16,8 +16,12 @@ COLUMNS = [
     ("Student name", lambda r: r["student_name"]),
     ("Roll number", lambda r: r["roll_number"]),
     ("Email", lambda r: r["student_email"]),
-    ("Status", lambda r: STATUS_LABELS.get(r["status"], r["status"])),
+    ("Final status", lambda r: STATUS_LABELS.get(r["status"], r["status"] or "")),
     ("Reason", lambda r: r["summary"]),
+    ("Automatic result", lambda r: STATUS_LABELS.get(r["auto_status"], r["auto_status"] or "")),
+    ("Teacher decision", lambda r: STATUS_LABELS.get(r["review_status"], "") if r.get("review_status") else ""),
+    ("Teacher note", lambda r: r.get("review_note", "")),
+    ("Reviewed by", lambda r: r.get("reviewed_by", "")),
     ("Platform", lambda r: r["platform"]),
     ("Certificate ID", lambda r: r["certificate_id"]),
     ("Issued to (official record)", lambda r: (r.get("official") or {}).get("name", "")),
@@ -73,7 +77,7 @@ def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1F3A5F")
         cell.alignment = Alignment(vertical="center", wrap_text=True)
-    status_col = [c for c, _ in COLUMNS].index("Status") + 1
+    status_col = [c for c, _ in COLUMNS].index("Final status") + 1
     link_col = [c for c, _ in COLUMNS].index("Verification link") + 1
     for r, row in zip(results, _rows(results), strict=True):
         ws.append([_safe_cell(v) for v in row])
@@ -87,7 +91,7 @@ def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
             link.font = Font(color="0563C1", underline="single")
         for cell in ws[line]:
             cell.alignment = Alignment(vertical="top", wrap_text=True)
-    widths = [5, 22, 24, 14, 26, 13, 60, 14, 42, 24, 40, 16, 45, 45, 28, 90]
+    widths = [5, 22, 24, 14, 26, 13, 60, 14, 14, 30, 18, 14, 42, 24, 40, 16, 45, 45, 28, 90]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "C2"
@@ -104,6 +108,7 @@ def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
     for status in (GENUINE, FAKE, REVIEW):
         summary.append([STATUS_LABELS[status], counts.get(status, 0)])
         summary.cell(summary.max_row, 1).fill = PatternFill("solid", fgColor=COLORS[status])
+    summary.append(["Decided by a teacher", sum(1 for r in results if r.get("review_status"))])
     if job.get("notes"):
         summary.append([])
         summary.append(["Notes"])
@@ -173,7 +178,7 @@ def to_pdf(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
     ]))
     story += [summary, Spacer(1, 10)]
 
-    header = ["#", "Student", "Source", "Status", "Reason", "Platform / ID", "Issued to"]
+    header = ["#", "Student", "Source", "Final status", "Reason", "Platform / ID", "Issued to"]
     data = [header]
     for r in results:
         official = r.get("official") or {}
@@ -181,8 +186,9 @@ def to_pdf(results: list[dict[str, Any]], job: dict[str, Any]) -> bytes:
             r["index"] + 1,
             _p(r["student_name"] + (f"\n{r['roll_number']}" if r["roll_number"] else ""), st["small"]),
             _p(r["source"], st["small"]),
-            _p(STATUS_LABELS.get(r["status"], r["status"]), st["small"]),
-            _p(r["summary"], st["small"]),
+            _p(STATUS_LABELS.get(r["status"], r["status"]) + (" (teacher)" if r.get("review_status") else ""),
+               st["small"]),
+            _p(r["summary"] + (f"\nTeacher: {r['review_note']}" if r.get("review_note") else ""), st["small"]),
             _p(f"{r['platform']}\n{r['certificate_id']}", st["small"]),
             _p(official.get("name", ""), st["small"]),
         ])
@@ -214,7 +220,12 @@ def item_pdf(r: dict[str, Any], job: dict[str, Any]) -> bytes:
                             topMargin=16 * mm, bottomMargin=16 * mm, title="Certificate verification")
     official = r.get("official") or {}
     label = STATUS_LABELS.get(r["status"], r["status"])
-    banner = Table([[_p(f"Result: {label}", st["h2"])], [_p(r["summary"], st["body"])]], colWidths=[178 * mm])
+    lines = [[_p(f"Result: {label}", st["h2"])], [_p(r["summary"], st["body"])]]
+    if r.get("review_status"):
+        auto = STATUS_LABELS.get(r.get("auto_status"), "")
+        lines.append([_p(f"Decided by teacher {r.get('reviewed_by', '')} on {r.get('reviewed_at', '')[:10]} "
+                         f"(automatic result: {auto}). {r.get('review_note', '')}", st["body"])])
+    banner = Table(lines, colWidths=[178 * mm])
     banner.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), _status_color(r["status"])),
                                 ("LEFTPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, -1), (-1, -1), 8)]))
     details = [
@@ -243,3 +254,31 @@ def item_pdf(r: dict[str, Any], job: dict[str, Any]) -> bytes:
         story += [_p("Checks performed", st["h2"]), table]
     doc.build(story)
     return buf.getvalue()
+
+
+def preview_png(file_name: str, data: bytes, width: int = 1400) -> bytes | None:
+    """Render the first page of an uploaded certificate as a PNG for on-screen review."""
+    from PIL import Image
+
+    try:
+        if data[:5] == b"%PDF-" or file_name.lower().endswith(".pdf"):
+            import pypdfium2 as pdfium
+
+            pdf = pdfium.PdfDocument(data)
+            try:
+                page = pdf[0]
+                img = page.render(scale=min(3.0, width / max(1, page.get_width()))).to_pil()
+            finally:
+                pdf.close()
+        else:
+            Image.MAX_IMAGE_PIXELS = 60_000_000
+            img = Image.open(io.BytesIO(data))
+            img.load()
+        img = img.convert("RGB")
+        if img.width > width:
+            img = img.resize((width, int(img.height * width / img.width)))
+        buf = io.BytesIO()
+        img.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+    except Exception:  # unreadable upload: the page shows a placeholder
+        return None

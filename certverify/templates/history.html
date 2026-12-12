@@ -1,18 +1,20 @@
 {% extends "base.html" %}
-{% block title %}Past checks · Certificate Verification{% endblock %}
+{% block title %}Batches · Certificate Verification{% endblock %}
 {% block content %}
-<h1>Past checks</h1>
-<p class="muted">Batches are deleted automatically after {{ retention }} days.</p>
+<h1>{{ 'All batches' if g.user.role == 'admin' else 'My batches' }}</h1>
+<p class="muted">Batches and their uploaded files are deleted automatically after {{ config.RETENTION_DAYS }} days.</p>
 {% if jobs %}
 <div class="tablewrap"><table class="results">
-  <thead><tr><th>When (UTC)</th><th>Batch</th><th>Total</th><th>Genuine</th><th>Fake</th><th>Needs review</th><th></th></tr></thead>
+  <thead><tr><th>When (UTC)</th><th>Batch</th>{% if g.user.role == 'admin' %}<th>By</th>{% endif %}<th>Total</th><th>Genuine</th><th>Fake</th><th>Needs review</th><th>Teacher-reviewed</th><th></th></tr></thead>
   <tbody>
   {% for j in jobs %}
     <tr>
       <td>{{ j.created_at[:16].replace('T', ' ') }}</td>
-      <td>{{ j.title }}{% if j.status == 'running' %} <span class="muted">(running)</span>{% elif j.status == 'failed' %} <span class="muted">(failed)</span>{% endif %}</td>
+      <td>{{ j.title }}{% if j.status in ('queued', 'running') %} <span class="muted">(checking…)</span>{% elif j.status == 'failed' %} <span class="muted">(failed)</span>{% endif %}</td>
+      {% if g.user.role == 'admin' %}<td>{{ j.owner_name or '—' }}</td>{% endif %}
       <td>{{ j.total }}</td>
       <td>{{ j.counts.get(GENUINE, 0) }}</td><td>{{ j.counts.get(FAKE, 0) }}</td><td>{{ j.counts.get(REVIEW, 0) }}</td>
+      <td>{{ j.counts.get('reviewed', 0) }}</td>
       <td><a href="{{ url_for('main.job_page', job_id=j.id) }}">Open</a></td>
     </tr>
   {% endfor %}

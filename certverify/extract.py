@@ -52,8 +52,23 @@ class Extracted:
             self.urls.append((url, where))
 
 
+_WINDOWS_TESSERACT = (r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+                      r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe")
+
+
+def tesseract_cmd() -> str | None:
+    """Find the local Tesseract binary: TESSERACT_CMD, PATH, or the usual Windows install folder."""
+    configured = os.environ.get("TESSERACT_CMD")
+    if configured:
+        return configured if os.path.isfile(configured) else shutil.which(configured)
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    return next((p for p in _WINDOWS_TESSERACT if os.path.isfile(p)), None)
+
+
 def tesseract_available() -> bool:
-    return shutil.which("tesseract") is not None
+    return tesseract_cmd() is not None
 
 
 # Tesseract's OpenMP threads busy-wait and starve each other when several OCR
@@ -64,7 +79,8 @@ _OCR_SLOTS = threading.BoundedSemaphore(max(1, os.cpu_count() or 1))
 
 def ocr(image: np.ndarray, psm: int = 4) -> str:
     """Run Tesseract on a BGR or grayscale image."""
-    if not tesseract_available():
+    cmd = tesseract_cmd()
+    if not cmd:
         return ""
     ok, png = cv2.imencode(".png", image)
     if not ok:
@@ -72,7 +88,7 @@ def ocr(image: np.ndarray, psm: int = 4) -> str:
     try:
         with _OCR_SLOTS:
             proc = subprocess.run(
-                ["tesseract", "stdin", "stdout", "--psm", str(psm), "-l", "eng"],
+                [cmd, "stdin", "stdout", "--psm", str(psm), "-l", "eng"],
                 input=png.tobytes(), capture_output=True, timeout=90, check=False, env=_OCR_ENV,
             )
     except subprocess.TimeoutExpired:

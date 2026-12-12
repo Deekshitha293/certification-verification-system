@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Staff accounts · Certificate Verification{% endblock %}
+{% block content %}
+<h1>Staff accounts</h1>
+<p class="muted">Staff see and review their own batches. Administrators see all batches, manage accounts and the activity log.</p>
+<div class="tablewrap">
+<table class="results">
+  <thead><tr><th>Name</th><th>E-mail</th><th>Role</th><th>Status</th><th>Last sign-in (UTC)</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.name }}{% if u.id == g.user.id %} <span class="muted">(you)</span>{% endif %}</td>
+      <td>{{ u.email }}</td>
+      <td>{{ 'Administrator' if u.role == 'admin' else 'Staff' }}</td>
+      <td>{% if not u.is_active %}Deactivated{% elif u.locked_until %}Locked until {{ u.locked_until[11:16] }}{% else %}Active{% endif %}</td>
+      <td>{{ (u.last_login_at or '')[:16].replace('T', ' ') }}</td>
+      <td>
+        <form method="post" action="{{ url_for('auth.staff_update', user_id=u.id) }}" class="rowform">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          {% if u.is_active %}<button class="btn small" name="action" value="deactivate">Deactivate</button>
+          {% else %}<button class="btn small" name="action" value="activate">Activate</button>{% endif %}
+          {% if u.role == 'admin' %}<button class="btn small" name="action" value="make_staff">Make staff</button>
+          {% else %}<button class="btn small" name="action" value="make_admin">Make admin</button>{% endif %}
+          {% if u.locked_until %}<button class="btn small" name="action" value="unlock">Unlock</button>{% endif %}
+        </form>
+        <form method="post" action="{{ url_for('auth.staff_update', user_id=u.id) }}" class="rowform">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="password" name="password" placeholder="New password" aria-label="New password for {{ u.name }}" minlength="{{ config.MIN_PASSWORD_LENGTH }}" autocomplete="new-password">
+          <button class="btn small" name="action" value="reset_password">Reset password</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<form class="card narrow spaced" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <h2>Add a colleague</h2>
+  <label class="field">Name <input type="text" name="name" required maxlength="200"></label>
+  <label class="field">E-mail <input type="email" name="email" required></label>
+  <label class="field">Temporary password <span class="muted">(at least {{ config.MIN_PASSWORD_LENGTH }} characters; they can change it)</span>
+    <input type="password" name="password" required minlength="{{ config.MIN_PASSWORD_LENGTH }}" autocomplete="new-password"></label>
+  <label class="field">Role
+    <select name="role"><option value="staff">Staff</option><option value="admin">Administrator</option></select>
+  </label>
+  <button class="btn primary" type="submit">Create account</button>
+</form>
+{% endblock %}

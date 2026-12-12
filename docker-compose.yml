@@ -1,0 +1,14 @@
+# Free local deployment: `docker compose up --build`, then open http://localhost:8000
+# Data (database, uploaded certificates, logs) is kept in ./data on this computer.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      # This computer only. For other computers on the college network use "8000:8000".
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data
+    env_file:
+      - path: .env
+        required: false

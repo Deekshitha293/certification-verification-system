@@ -1,11 +1,44 @@
+# ---- Private data: NEVER commit -------------------------------------------
+# Everything the app writes (database, uploaded certificates, logs, secret key,
+# setup token) lives in data/ by default.
+data/
+instance/
+uploads/
+storage/
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+secret_key
+setup_token.txt
+# Exported reports may contain student names
+reports/
+exports/
+certificate-verification-*.xlsx
+certificate-verification-*.csv
+certificate-verification-*.pdf
+verification-*.pdf
+# Student response sheets and certificate bundles placed next to the code
+*.xlsx
+*.xls
+responses*.csv
+*.zip
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---- Python / tooling --------------------------------------------------------
 __pycache__/
 *.py[cod]
 .venv/
 venv/
-instance/
-*.db
-*.db-wal
-*.db-shm
-.env
 .pytest_cache/
 .ruff_cache/
+.coverage
+htmlcov/

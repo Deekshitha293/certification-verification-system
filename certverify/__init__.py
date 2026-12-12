@@ -1,46 +1,83 @@
-"""Certificate Verification System: find fake online-course certificates."""
+"""Certificate Verification System: find fake online-course certificates.
+
+Local-first: Flask + SQLite + local file storage + local Tesseract OCR.
+No cloud service, paid API or AI key is needed.
+"""
 
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
+from pathlib import Path
 
 from flask import Flask
 from flask_wtf.csrf import CSRFProtect
 
-from .config import Config
+from .config import build_config
 from .db import Database
-from .jobs import JobRunner
+from .jobs import JobService, Worker
 from .net import Fetcher
+from .storage import make_storage
 
 csrf = CSRFProtect()
+log = logging.getLogger(__name__)
 
 
-def create_app(overrides: dict | None = None) -> Flask:
-    app = Flask(__name__, instance_relative_config=False)
-    app.config.from_object(Config)
-    if overrides:
-        app.config.update(overrides)
+def _setup_logging(log_dir: str, testing: bool) -> None:
+    root = logging.getLogger()
+    if getattr(root, "_certverify_configured", False):
+        return
+    level = os.environ.get("LOG_LEVEL", "INFO")
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root.setLevel(level)
+    console = logging.StreamHandler()
+    console.setFormatter(fmt)
+    root.addHandler(console)
+    if not testing:
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        # Logs contain ids and counts only, never certificate contents.
+        file_handler = logging.handlers.RotatingFileHandler(Path(log_dir) / "app.log", maxBytes=5_000_000,
+                                                            backupCount=5, encoding="utf-8")
+        file_handler.setFormatter(fmt)
+        root.addHandler(file_handler)
+    root._certverify_configured = True  # type: ignore[attr-defined]
 
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if not os.environ.get("SECRET_KEY") and not app.testing:
-        app.logger.warning("SECRET_KEY is not set: sessions reset on every restart. Set it in production.")
 
-    db = Database(app.config["DATABASE_PATH"])
-    db.mark_interrupted()
-    removed = db.purge_older_than(app.config["RETENTION_DAYS"])
-    if removed:
-        app.logger.info("removed %d batches older than %d days", removed, app.config["RETENTION_DAYS"])
+def create_app(overrides: dict | None = None, start_worker: bool | None = None) -> Flask:
+    app = Flask(__name__)
+    app.config.update(build_config(overrides))
+    _setup_logging(app.config["LOG_DIR"], app.config["TESTING"])
 
+    db = Database(app.config["DATABASE_URL"])
+    storage = make_storage(app.config["STORAGE_BACKEND"], app.config["STORAGE_DIR"])
     fetcher = Fetcher(timeout=app.config["HTTP_TIMEOUT"], enabled=app.config["ENABLE_ONLINE_CHECKS"])
-    app.extensions["db"] = db
-    app.extensions["fetcher"] = fetcher
-    app.extensions["runner"] = JobRunner(db, fetcher, app.config["WORKER_THREADS"],
-                                         inline=app.config["RUN_JOBS_INLINE"])
+    service = JobService(db, storage, fetcher, app.config["WORKER_THREADS"], app.config["KEEP_UPLOADED_FILES"])
+    app.extensions.update(db=db, storage=storage, fetcher=fetcher, jobs=service)
+
+    removed = service.purge_expired(app.config["RETENTION_DAYS"])
+    if removed:
+        log.info("deleted %d batches older than %d days", removed, app.config["RETENTION_DAYS"])
+
+    if db.count_users() == 0:
+        from .auth import ensure_setup_token
+
+        token = ensure_setup_token(app.config["DATA_DIR"])
+        app.config["SETUP_TOKEN"] = token
+        log.warning("No accounts yet. Create the first administrator at /setup?token=%s "
+                    "(or run: python run.py create-admin)", token)
 
     csrf.init_app(app)
-    from .web import bp
+    from .auth import bp as auth_bp
+    from .web import bp as main_bp
 
-    app.register_blueprint(bp)
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(main_bp)
+
+    if start_worker is None:
+        start_worker = app.config["EMBEDDED_WORKER"] and not app.config["TESTING"]
+    if start_worker:
+        worker = Worker(service)
+        worker.start()
+        app.extensions["worker"] = worker
     return app
