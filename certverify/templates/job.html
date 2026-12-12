@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }} · Certificate Verification{% endblock %}
+{% block content %}
+<div id="job" data-job="{{ job.id }}" data-api="{{ url_for('main.job_api', job_id=job.id) }}"
+     data-item="{{ url_for('main.item_page', job_id=job.id, idx=0)[:-1] }}">
+  <div class="jobhead">
+    <div>
+      <h1>{{ job.title }}</h1>
+      <p class="muted small">Started {{ job.created_at[:16].replace('T', ' ') }} UTC</p>
+    </div>
+    <div class="downloads" aria-label="Download results">
+      <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='xlsx') }}">⬇ Excel</a>
+      <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='pdf') }}">⬇ PDF report</a>
+      <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='csv') }}">⬇ CSV</a>
+    </div>
+  </div>
+
+  <div class="progress" id="progress" role="status" aria-live="polite">
+    <div class="bar"><div class="fill"></div></div>
+    <span class="label">Checking certificates…</span>
+  </div>
+  <div class="alert alert-error" id="job-error" hidden></div>
+
+  <div class="stats" id="stats">
+    <button class="stat" data-filter="ALL"><span class="n" data-count="ALL">0</span>Total</button>
+    <button class="stat GENUINE" data-filter="GENUINE"><span class="n" data-count="GENUINE">0</span>Genuine</button>
+    <button class="stat FAKE" data-filter="FAKE"><span class="n" data-count="FAKE">0</span>Fake</button>
+    <button class="stat REVIEW" data-filter="REVIEW"><span class="n" data-count="REVIEW">0</span>Needs review</button>
+  </div>
+
+  {% if job.notes %}
+  <details class="notes"><summary>About this upload</summary>
+    <ul>{% for n in job.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Search name, roll number, ID…" aria-label="Search results">
+  </div>
+  <div class="tablewrap">
+    <table class="results" id="results">
+      <thead><tr><th>#</th><th>Status</th><th>Student</th><th>Reason</th><th>Platform / ID</th><th>Source</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty muted" id="empty" hidden>No results match.</p>
+  </div>
+</div>
+{% endblock %}

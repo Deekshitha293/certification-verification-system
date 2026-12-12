@@ -1,0 +1,133 @@
+"use strict";
+(function () {
+  // ---- tabs on the start page
+  const tabs = document.querySelectorAll(".tab");
+  function showTab(name) {
+    tabs.forEach((t) => t.setAttribute("aria-selected", String(t.dataset.tab === name)));
+    document.querySelectorAll(".tabpanel").forEach((p) => { p.hidden = p.id !== "tab-" + name; });
+  }
+  tabs.forEach((t) => t.addEventListener("click", () => showTab(t.dataset.tab)));
+  const wanted = new URLSearchParams(location.search).get("tab");
+  if (tabs.length && wanted) showTab(wanted);
+
+  // ---- drop zones: show chosen file names, highlight on drag
+  document.querySelectorAll("[data-drop]").forEach((zone) => {
+    const input = zone.querySelector("input[type=file]");
+    const out = zone.querySelector(".drop-files");
+    const update = () => {
+      const names = Array.from(input.files).map((f) => f.name);
+      out.textContent = names.length > 3 ? names.length + " files selected" : names.join(", ");
+    };
+    input.addEventListener("change", update);
+    ["dragenter", "dragover"].forEach((e) => zone.addEventListener(e, () => zone.classList.add("over")));
+    ["dragleave", "drop"].forEach((e) => zone.addEventListener(e, () => zone.classList.remove("over")));
+  });
+
+  // ---- prevent double submits
+  document.querySelectorAll("form").forEach((form) => {
+    form.addEventListener("submit", () => {
+      const btn = form.querySelector("button[type=submit]");
+      if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
+    });
+  });
+
+  // ---- results page
+  const job = document.getElementById("job");
+  if (!job) return;
+  const LABELS = { GENUINE: "Genuine", FAKE: "Fake", REVIEW: "Needs review" };
+  const LEVEL = { pass: "OK", fail: "Fake", review: "Check", info: "Note" };
+  const tbody = document.querySelector("#results tbody");
+  const search = document.getElementById("search");
+  let results = [];
+  let filter = "ALL";
+  const open = new Set();
+
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => {
+      if (k === "class") node.className = v; else if (k === "text") node.textContent = v; else node.setAttribute(k, v);
+    });
+    (children || []).forEach((c) => node.append(c));
+    return node;
+  }
+
+  function matches(r) {
+    if (filter !== "ALL" && r.status !== filter) return false;
+    const q = (search.value || "").trim().toLowerCase();
+    if (!q) return true;
+    const official = r.official || {};
+    return [r.student_name, r.roll_number, r.student_email, r.source, r.certificate_id, official.name, r.summary]
+      .some((v) => (v || "").toLowerCase().includes(q));
+  }
+
+  function render() {
+    tbody.replaceChildren();
+    const shown = results.filter(matches);
+    document.getElementById("empty").hidden = shown.length > 0 || results.length === 0;
+    shown.forEach((r) => {
+      const official = r.official || {};
+      const who = el("td", {}, [el("div", { text: r.student_name || official.name || "—" })]);
+      if (r.roll_number) who.append(el("div", { class: "sub", text: r.roll_number }));
+      const pid = el("td", {}, [el("div", { text: r.platform || "—" })]);
+      if (r.certificate_id) pid.append(el("div", { class: "sub", text: r.certificate_id }));
+      const link = el("a", { href: job.dataset.item + r.index, text: "Details" });
+      link.addEventListener("click", (e) => e.stopPropagation());
+      const row = el("tr", { class: "row", tabindex: "0", "aria-expanded": String(open.has(r.index)) }, [
+        el("td", { text: String(r.index + 1) }),
+        el("td", {}, [el("span", { class: "badge " + r.status, text: LABELS[r.status] || r.status })]),
+        who,
+        el("td", { text: r.summary }),
+        pid,
+        el("td", { class: "sub", text: r.source }),
+        el("td", {}, [link]),
+      ]);
+      const toggle = () => { open.has(r.index) ? open.delete(r.index) : open.add(r.index); render(); };
+      row.addEventListener("click", toggle);
+      row.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+      tbody.append(row);
+      if (open.has(r.index) || results.length === 1) {
+        const list = el("ul", { class: "findings" }, r.findings.map((f) =>
+          el("li", { class: "f-" + f.level }, [el("span", { class: "flevel", text: LEVEL[f.level] || f.level }), document.createTextNode(" " + f.message)])));
+        tbody.append(el("tr", { class: "detail" }, [el("td", { colspan: "7" }, [list])]));
+      }
+    });
+  }
+
+  document.querySelectorAll(".stat").forEach((b) => b.addEventListener("click", () => {
+    filter = b.dataset.filter;
+    document.querySelectorAll(".stat").forEach((x) => x.classList.toggle("active", x === b && filter !== "ALL"));
+    render();
+  }));
+  search.addEventListener("input", render);
+
+  const downloads = document.querySelectorAll("[data-download]");
+  function poll() {
+    fetch(job.dataset.api, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then((data) => {
+        const j = data.job;
+        results = data.results;
+        const counts = { ALL: j.total, GENUINE: 0, FAKE: 0, REVIEW: 0 };
+        results.forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; });
+        Object.entries(counts).forEach(([k, v]) => {
+          const n = document.querySelector('[data-count="' + k + '"]');
+          if (n) n.textContent = String(v);
+        });
+        const pct = j.total ? Math.round((100 * j.done) / j.total) : 100;
+        document.querySelector("#progress .fill").style.width = pct + "%";
+        document.querySelector("#progress .label").textContent =
+          j.status === "running" ? "Checking certificates… " + j.done + " of " + j.total : "Finished: " + j.total + " checked";
+        const running = j.status === "running";
+        downloads.forEach((a) => a.setAttribute("aria-disabled", String(running)));
+        if (j.status === "failed") {
+          const err = document.getElementById("job-error");
+          err.textContent = j.error; err.hidden = false;
+        }
+        document.getElementById("progress").hidden = !running;
+        render();
+        if (running) setTimeout(poll, 1500);
+      })
+      .catch(() => setTimeout(poll, 4000));
+  }
+  poll();
+})();

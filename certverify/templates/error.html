@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Certificate Verification{% endblock %}
+{% block content %}
+<div class="card narrow"><h1>{{ title }}</h1><p>{{ message }}</p><p><a href="{{ url_for('main.index') }}">Go to the start page</a></p></div>
+{% endblock %}

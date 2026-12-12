@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}{{ r.student_name or r.source }} · Certificate Verification{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('main.job_page', job_id=job.id) }}">← Back to all results</a></p>
+<div class="verdict {{ r.status }}">
+  <div class="verdict-label">{{ labels[r.status] }}</div>
+  <p>{{ r.summary }}</p>
+</div>
+<div class="grid2">
+  <section class="card">
+    <h2>Details</h2>
+    <dl class="kv">
+      {% set o = r.official or {} %}
+      {% for k, v in [('Student name', r.student_name), ('Roll number', r.roll_number), ('Email', r.student_email),
+                      ('Source', r.source), ('File', r.file_name), ('Platform', r.platform), ('Certificate ID', r.certificate_id),
+                      ('Issued to (official)', o.name), ('Course (official)', o.course), ('Completion date', o.date)] if v %}
+        <dt>{{ k }}</dt><dd>{{ v }}</dd>
+      {% endfor %}
+      {% if r.on_certificate.name %}<dt>Name printed on upload</dt><dd>{{ r.on_certificate.name }}</dd>{% endif %}
+      {% if r.input_link %}<dt>Submitted link</dt><dd class="break">{{ r.input_link }}</dd>{% endif %}
+    </dl>
+    <div class="actions">
+      {% if r.verification_url and r.verification_url.startswith('https://') %}
+        <a class="btn primary" href="{{ r.verification_url }}" target="_blank" rel="noopener noreferrer">Open official record ↗</a>
+      {% endif %}
+      <a class="btn" href="{{ url_for('main.item_report', job_id=job.id, idx=r.index) }}">⬇ PDF for this student</a>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Checks performed</h2>
+    <ul class="findings">
+      {% for f in r.findings %}
+        <li class="f-{{ f.level }}"><span class="flevel">{{ {'pass': 'OK', 'fail': 'Fake', 'review': 'Check', 'info': 'Note'}[f.level] }}</span> {{ f.message }}</li>
+      {% else %}
+        <li class="muted">No checks recorded.</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endblock %}

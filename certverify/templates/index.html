@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="intro">
+  <h1>Find fake course certificates</h1>
+  <p>Checks Udemy and Coursera certificates against the official records: fake verification websites,
+     edited names or courses, invented certificate IDs, and certificates that belong to someone else.</p>
+  {% if not ocr %}<div class="alert alert-error">OCR (Tesseract) is not installed on this server, so certificate images cannot be read. Links still work.</div>{% endif %}
+</section>
+
+<div class="tabs" role="tablist">
+  <button role="tab" class="tab" data-tab="batch" aria-selected="true">Check a batch</button>
+  <button role="tab" class="tab" data-tab="single" aria-selected="false">Check one certificate</button>
+</div>
+
+<section class="tabpanel" id="tab-batch" role="tabpanel">
+  <div class="grid2">
+    <form class="card" method="post" action="{{ url_for('main.check_sheet') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h2><span class="step">A</span> Form responses sheet</h2>
+      <p class="muted">Students pasted their certificate <strong>links</strong> into a Google Form or Microsoft Form.</p>
+      <ol class="howto">
+        <li><strong>Google Forms:</strong> Responses → ⋮ → <em>Download responses (.csv)</em></li>
+        <li><strong>Microsoft Forms:</strong> Responses → <em>Open results in Excel</em></li>
+        <li>Upload that file here. Columns are detected automatically.</li>
+      </ol>
+      <label class="drop" data-drop>
+        <input type="file" name="sheet" accept=".xlsx,.xlsm,.csv" required>
+        <span class="drop-text">Drop the .xlsx / .csv here or <u>browse</u></span>
+        <span class="drop-files"></span>
+      </label>
+      <button class="btn primary" type="submit">Check all links</button>
+      <p class="small muted">Making a new form? <a href="{{ url_for('main.template_csv') }}">Download the recommended columns</a>
+        (Student Name, Roll Number, Email, Course Name, Certificate Verification Link).</p>
+    </form>
+
+    <form class="card" method="post" action="{{ url_for('main.check_files') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h2><span class="step">B</span> Certificate files</h2>
+      <p class="muted">Students uploaded certificate <strong>PDFs or images</strong>.</p>
+      <ol class="howto">
+        <li><strong>Google Forms</strong> keeps uploads in a Google Drive folder: open it → right-click → <em>Download</em> (you get a ZIP).</li>
+        <li>Or select the PDF / image files directly (many at once).</li>
+      </ol>
+      <label class="drop" data-drop>
+        <input type="file" name="files" accept="{{ accept_files }}" multiple required>
+        <span class="drop-text">Drop PDFs, images or a ZIP here or <u>browse</u></span>
+        <span class="drop-files"></span>
+      </label>
+      <button class="btn primary" type="submit">Check all files</button>
+      <p class="small muted">Files named the Google Forms way (<code>certificate - Student Name.pdf</code>) are matched to the student automatically.</p>
+    </form>
+  </div>
+</section>
+
+<section class="tabpanel" id="tab-single" role="tabpanel" hidden>
+  <form class="card narrow" method="post" action="{{ url_for('main.check_single') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2>Check one certificate</h2>
+    <label class="field">Student name <span class="muted">(recommended: confirms the certificate is theirs)</span>
+      <input type="text" name="student_name" maxlength="200" autocomplete="off" placeholder="e.g. Deekshitha R">
+    </label>
+    <label class="field">Verification link
+      <input type="text" name="link" maxlength="2000" autocomplete="off" placeholder="e.g. https://ude.my/UC-… or https://coursera.org/verify/…">
+    </label>
+    <div class="or"><span>and / or</span></div>
+    <label class="drop" data-drop>
+      <input type="file" name="certificate" accept="{{ accept_files|replace(',.zip','') }}">
+      <span class="drop-text">Drop the certificate PDF / image here or <u>browse</u></span>
+      <span class="drop-files"></span>
+    </label>
+    <button class="btn primary" type="submit">Check certificate</button>
+  </form>
+</section>
+
+<section class="card explain">
+  <h2>What the result means</h2>
+  <ul class="legend">
+    <li><span class="badge GENUINE">Genuine</span> The issuer's official record confirms the certificate, and the name (and the file, if uploaded) match.</li>
+    <li><span class="badge FAKE">Fake</span> Hard evidence: fake verification website, an ID the issuer doesn't know, an edited name or course, or someone else's certificate.</li>
+    <li><span class="badge REVIEW">Needs review</span> Couldn't be confirmed automatically (for example an unsupported platform, an unreadable file or no link). The reason and the official link are shown so you can check in a minute.</li>
+  </ul>
+  <p class="small muted">Automatic confirmation: <strong>Udemy</strong>, <strong>Coursera</strong>. Recognised (fake-site detection plus manual confirmation):
+    LinkedIn Learning, Credly (IBM / AWS / Cisco badges), Microsoft Learn, NPTEL / SWAYAM, edX, HackerRank, Simplilearn, Great Learning, Infosys Springboard, Google, AWS, freeCodeCamp.</p>
+</section>
+{% endblock %}
