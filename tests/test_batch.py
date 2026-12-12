@@ -8,7 +8,7 @@ from certverify.batch import BatchError, collect_files, name_from_filename, pars
 
 GOOGLE_CSV = (
     "Timestamp,Email Address,Full Name,Roll Number,Course Name,Certificate Link\n"
-    "2024/01/01 10:00,a@x.edu,Priya Sharma,21CS001,Python,https://ude.my/UC-21e13717-f6ea-4881-b11f-91097be76485\n"
+    "2024/01/01 10:00,a@x.edu,Priya Sharma,21CS001,Python,https://ude.my/UC-9fe0a1b2-f6ea-4881-b11f-91097be76485\n"
     "2024/01/01 10:05,b@x.edu,Rahul Verma,21CS002,Java,\"https://coursera.org/verify/ABCD1234EFGH, "
     "https://udemy-verify.in/x\"\n"
     "2024/01/01 10:07,c@x.edu,Kiran Rao,21CS003,ML,\n"
@@ -31,12 +31,12 @@ def test_microsoft_forms_xlsx_with_hyperlinks():
     ws = wb.active
     ws.append(["ID", "Start time", "Completion time", "Email", "Name", "Student Name", "Upload certificate URL"])
     ws.append([1, "x", "y", "anonymous", "", "Priya Sharma", "Certificate"])
-    ws["G2"].hyperlink = "https://ude.my/UC-21e13717-f6ea-4881-b11f-91097be76485"
+    ws["G2"].hyperlink = "https://ude.my/UC-9fe0a1b2-f6ea-4881-b11f-91097be76485"
     buf = io.BytesIO()
     wb.save(buf)
     subs, info = parse_sheet("ms.xlsx", buf.getvalue())
     assert info.name_column == "Student Name"
-    assert subs[0].link.startswith("https://ude.my/UC-21e13717")
+    assert subs[0].link.startswith("https://ude.my/UC-9fe0a1b2")
 
 
 def test_sheet_errors():

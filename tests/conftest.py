@@ -10,8 +10,8 @@ from PIL import Image, ImageDraw, ImageFont
 from certverify.extract import tesseract_available
 from certverify.net import FetchError, Response
 
-OWNER_ID = "UC-21e13717-f6ea-4881-b11f-91097be76485"
-OTHER_ID = "UC-3609d8b2-8b61-44af-8573-f1bebb1794e9"
+OWNER_ID = "UC-9fe0a1b2-f6ea-4881-b11f-91097be76485"
+OTHER_ID = "UC-7c0de5a1-8b61-44af-8573-f1bebb1794e9"
 OWNER = "Priya Sharma"
 COURSE = "Python for Data Science"
 
@@ -97,5 +97,5 @@ def official_fetcher() -> FakeFetcher:
                                             udemy_certificate(name="Rahul Verma", course="Java Masterclass",
                                                               cid=OTHER_ID)),
         "https://bit.ly/fakecert": Response("https://bit.ly/fakecert", 301, "", b"",
-                                            "https://udemy-verify.in/UC-21e13717"),
+                                            "https://udemy-verify.in/UC-9fe0a1b2"),
     })
