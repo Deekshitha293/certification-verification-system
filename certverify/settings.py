@@ -1,7 +1,8 @@
 """Institution settings, editable by administrators (stored in the database).
 
-Nothing about the institution is hard-coded: name, department, academic year
-and logo come from here and appear on screens and reports.
+This installation is built for B.N.M. Institute of Technology, so the
+institution name and address default to BNMIT; department, academic year and
+logo are set in the first-run wizard and appear on screens and reports.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ RETENTION_CHOICES = {
     "keep": "Keep until I delete them",
 }
 DEFAULTS = {
-    "institution_name": "",
+    "institution_name": "B.N.M. Institute of Technology",
+    "institution_address": "Bengaluru-560070",
     "department": "",
     "academic_year": "",
     "retention": "90",

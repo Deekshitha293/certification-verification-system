@@ -90,6 +90,8 @@ def build_config(overrides: dict | None = None) -> dict:
         "WORKER_THREADS": _int("WORKER_THREADS", 4),
         "HTTP_TIMEOUT": _int("HTTP_TIMEOUT", 15),
         "ENABLE_ONLINE_CHECKS": _bool("ENABLE_ONLINE_CHECKS", True),
+        # Demo data (synthetic examples). Off in production; tests switch it on.
+        "ENABLE_DEMO": _bool("ENABLE_DEMO", False),
         "TESTING": False,
     }
     cfg.update(overrides)

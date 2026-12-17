@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{# Sign-in / first-time setup: the BNMIT portal layout, navy on the left, orange on the right. #}
+{% block bodyclass %}splitpage{% endblock %}
+{% block page %}
+<div class="split">
+  <section class="split-brand">
+    <div class="split-head">
+      <img class="emblem big" src="{{ emblem }}" alt="{{ site.institution_name }} emblem">
+      <div class="split-inst">
+        <span>{{ site.institution_name or 'B.N.M. Institute of Technology' }}</span>
+        {% if site.institution_address %}<span>{{ site.institution_address }}</span>{% endif %}
+      </div>
+    </div>
+    <div class="split-copy">
+      <h1>Certificate Verification</h1>
+      <p>Checks the online-course certificates students submit (Udemy, NPTEL / SWAYAM, Coursera and others)
+        against each issuer's official record, and shows the evidence behind every result.</p>
+      <div class="notice">
+        <h2>Notice board</h2>
+        <ul>
+          <li>Access is by invitation only. Your account is created by the administrator; there is no self sign-up.</li>
+          <li>Certificates and student details stay on this computer and are not uploaded to any cloud service.</li>
+          <li>A certificate is marked Fake only on clear evidence. Anything uncertain goes to a teacher for review.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+  <section class="split-side">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% for category, message in messages %}
+        <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
+      {% endfor %}
+    {% endwith %}
+    {% block panel %}{% endblock %}
+  </section>
+</div>
+{% endblock %}

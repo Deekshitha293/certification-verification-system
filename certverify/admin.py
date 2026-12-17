@@ -40,7 +40,8 @@ def _save_settings_form() -> bool:
     """Shared by the wizard and the settings page. Returns False on a problem."""
     form = request.form
     values = {
-        "institution_name": form.get("institution_name", "").strip()[:200],
+        "institution_name": form.get("institution_name", "").strip()[:200] or S.DEFAULTS["institution_name"],
+        "institution_address": form.get("institution_address", "").strip()[:200],
         "department": form.get("department", "").strip()[:200],
         "academic_year": form.get("academic_year", "").strip()[:100],
     }
@@ -150,6 +151,8 @@ def backup_restore() -> Any:
 @bp.route("/demo/load", methods=["POST"])
 @admin_required
 def demo_load() -> Any:
+    if not current_app.config.get("ENABLE_DEMO"):
+        abort(404)
     service = current_app.extensions["jobs"]
     job_id = service.submit(g.user["id"], "sheet", demo.DEMO_TITLE, demo.submissions(),
                             ["DEMO DATA: synthetic students and certificates. Nothing here is real; "

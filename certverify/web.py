@@ -10,6 +10,7 @@ import os
 import re
 import zipfile
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from flask import (
@@ -31,7 +32,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from . import reports
 from . import settings as site_settings
 from .auth import audit
-from .batch import TEMPLATE_HEADERS, BatchError, collect_files, parse_sheet
+from .batch import TEMPLATE_HEADERS, BatchError, attach_files_to_rows, collect_files, parse_sheet
 from .db import CHECKED, DRAFT, FINALIZED, QUEUED, RUNNING, Database, now
 from .extract import PDF_EXT, SUPPORTED_EXT, tesseract_available
 from .jobs import JobService
@@ -148,7 +149,11 @@ def _site() -> dict:
 
 
 def _logo() -> bytes | None:
-    return site_settings.read_logo(current_app.config["DATA_DIR"])
+    uploaded = site_settings.read_logo(current_app.config["DATA_DIR"])
+    if uploaded is not None:
+        return uploaded
+    emblem = Path(current_app.static_folder or "") / "bnmit-emblem.png"  # default BNMIT emblem on reports
+    return emblem.read_bytes() if emblem.is_file() else None
 
 
 def _owner_filter() -> int | None:
@@ -180,6 +185,7 @@ def _collect_uploads(require: bool) -> tuple[list[Submission], list[str], str] |
     subs: list[Submission] = []
     notes: list[str] = []
     kind = ""
+    sheet_rows: list[Submission] = []
     sheet = request.files.get("sheet")
     if sheet and sheet.filename:
         try:
@@ -187,6 +193,7 @@ def _collect_uploads(require: bool) -> tuple[list[Submission], list[str], str] |
         except BatchError as exc:
             flash(str(exc), "error")
             return None
+        sheet_rows = got
         subs += got
         notes += [f"Sheet {os.path.basename(sheet.filename)}: " + n for n in info.describe()]
         kind = "sheet"
@@ -197,8 +204,13 @@ def _collect_uploads(require: bool) -> tuple[list[Submission], list[str], str] |
         except BatchError as exc:
             flash(str(exc), "error")
             return None
-        subs += got
         notes.append(f"{len(got)} certificate file(s) received.")
+        if sheet_rows:
+            subs, attached = attach_files_to_rows(subs, got)
+            if attached:
+                notes.append(f"{attached} file(s) matched to their student's row in the sheet (by USN or name).")
+        else:
+            subs += got
         if any(s.name_from_filename for s in got):
             notes.append("Student names were taken from file names (Google Forms format 'file - Name').")
         notes += [f"Skipped {s}" for s in skipped]
@@ -238,6 +250,8 @@ def index() -> Any:
     return render_template("dashboard.html", counts=counts, processing=processing, attention=attention,
                            recent=[j for j in all_jobs if j["display_status"] != "Processing"][:6],
                            has_demo=any(j.get("is_demo") for j in all_jobs), labels=STATUS_LABELS,
+                           demo_enabled=bool(current_app.config.get("ENABLE_DEMO")),
+                           today=datetime.now().strftime("%d/%m/%Y"),
                            ocr=tesseract_available(), needs_setup=is_admin() and not site.get("setup_complete"))
 
 

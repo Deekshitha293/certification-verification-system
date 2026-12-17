@@ -76,9 +76,13 @@ def create_app(overrides: dict | None = None, start_worker: bool | None = None) 
 
     @app.context_processor
     def inject_settings() -> dict:
+        from flask import url_for
+
         from .settings import load
 
-        return {"site": load(db)}
+        site = load(db)
+        emblem = url_for("admin.logo") if site.get("has_logo") else url_for("static", filename="bnmit-emblem.png")
+        return {"site": site, "emblem": emblem}
 
     if start_worker is None:
         start_worker = app.config["EMBEDDED_WORKER"] and not app.config["TESTING"]

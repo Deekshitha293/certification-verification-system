@@ -7,6 +7,8 @@ import re
 import sqlite3
 import zipfile
 
+import cv2
+import numpy as np
 import pytest
 from werkzeug.security import generate_password_hash
 
@@ -26,7 +28,7 @@ PASSWORD = "correct-horse-battery"
 
 @pytest.fixture
 def app(tmp_path, official_fetcher):
-    app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False, "DATA_DIR": str(tmp_path),
+    app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False, "DATA_DIR": str(tmp_path), "ENABLE_DEMO": True,
                       "SECRET_KEY": "test"}, start_worker=False)
     app.extensions["jobs"].fetcher = official_fetcher
     db = app.extensions["db"]
@@ -176,6 +178,20 @@ def test_dashboard_counts_and_staff_isolation(app, admin, staff):
     staff_counts = db.dashboard_counts(db.get_user_by_email("staff@college.edu")["id"])
     assert staff_counts["submitted"] == 1 and staff_counts.get(GENUINE) == 1
     assert b"Anil Kumar" not in staff.get("/").data
+
+
+def test_duplicate_count_ignores_results_without_duplicates(app, admin):
+    # Regression: LIKE '%"DUPLICATE%' is case-insensitive in SQLite and matched the
+    # empty "duplicates": [] list of every result.
+    admin.post("/check/single", data={"student_name": "Priya Sharma", "link": f"https://ude.my/{OWNER_ID}"})
+    admin.post("/check/single", data={"student_name": "Anil Kumar", "link": f"https://ude.my/{OTHER_ID}"})
+    run(app)
+    db = app.extensions["db"]
+    assert db.dashboard_counts(None)["submitted"] == 2
+    assert db.dashboard_counts(None)["duplicates"] == 0
+    admin.post("/check/single", data={"student_name": "Ravi Kumar", "link": f"https://ude.my/{OTHER_ID}"})
+    run(app)
+    assert db.dashboard_counts(None)["duplicates"] >= 1
 
 
 # ------------------------------------------------------------------ retention & deletion
@@ -404,3 +420,82 @@ def test_unicode_names_survive_reports(app, admin):
 def test_diff_words_highlights_changes():
     assert diff_words("Priya Kumari Sharma", "Priya Sharma") == [("Priya", False), ("Kumari", True),
                                                                  ("Sharma", False)]
+
+
+# ------------------------------------------------------------------ production behaviour
+
+@needs_ocr
+def test_files_that_are_not_certificates_are_flagged_not_fake():
+    from certverify import engine
+    from certverify.net import Fetcher
+
+    def png(lines: list[str]) -> bytes:
+        im = np.full((900, 1300, 3), 255, np.uint8)
+        for i, line in enumerate(lines):
+            cv2.putText(im, line, (60, 120 + i * 100), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (20, 20, 20), 3)
+        return cv2.imencode(".png", im)[1].tobytes()
+
+    rng = np.random.default_rng(3)
+    photo = cv2.imencode(".jpg", cv2.GaussianBlur(rng.integers(0, 255, (800, 1000, 3), dtype=np.uint8), (41, 41), 0))[1]
+    ctx = engine.Context(fetcher=Fetcher(enabled=False))
+    cases = {
+        "photo.jpg": (photo.tobytes(), True),
+        "timetable.png": (png(["Time Table - Semester 7", "Monday 9:00 Machine Learning",
+                               "Tuesday Data Mining Lab"]), True),
+        "blank.png": (png([]), True),
+        "cert.png": (png(["CERTIFICATE OF COMPLETION", "This is to certify that", "Asha Verma"]), False),
+        "ocr-noise.png": (png(["CERTIFlCATE 0F C0MPLETI0N", "Asha Verma"]), False),
+    }
+    for name, (data, expected) in cases.items():
+        r = engine.verify(Submission(name, student_name="Asha Verma", file_name=name, file_bytes=data), ctx)
+        assert r.status == "REVIEW", name  # never Fake just for being the wrong file
+        assert bool(r.technical.get("not_certificate")) is expected, name
+        if expected:
+            assert r.summary.startswith("This file does not look like a certificate"), name
+
+
+def test_uploaded_files_are_attached_to_their_sheet_rows():
+    from certverify.batch import attach_files_to_rows
+
+    rows = [Submission("Row 2", student_name="Kavya Shetty", roll_number="1BG23AI031"),
+            Submission("Row 3", student_name="Rohan Gowda", roll_number="1BG23AI044"),
+            Submission("Row 4", student_name="Rohan G", roll_number="1BG23AI045")]
+    files = [Submission("a.jpg", student_name="Kavya Shetty", file_name="Certificate - Kavya Shetty.jpg",
+                        file_bytes=b"1", name_from_filename=True),
+             Submission("b.pdf", file_name="nptel_1BG23AI044.pdf", file_bytes=b"2"),
+             Submission("c.pdf", student_name="Unknown Person", file_name="x - Unknown Person.pdf",
+                        file_bytes=b"3", name_from_filename=True)]
+    merged, attached = attach_files_to_rows(rows, files)
+    assert attached == 2
+    assert rows[0].file_bytes == b"1" and rows[1].file_bytes == b"2" and rows[2].file_bytes is None
+    assert len(merged) == 4 and merged[-1].file_bytes == b"3"  # unmatched file stays separate
+
+
+def test_demo_is_off_in_production(tmp_path):
+    app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False, "DATA_DIR": str(tmp_path)}, start_worker=False)
+    assert app.config["ENABLE_DEMO"] is False
+    with app.test_request_context():
+        from certverify.settings import load
+        site = load(app.extensions["db"])
+    assert site["institution_name"] == "B.N.M. Institute of Technology"
+
+
+def test_login_page_is_branded_and_invite_only(app):
+    page = app.test_client().get("/login", follow_redirects=True).get_data(as_text=True)
+    assert "Certificate Verification" in page
+    assert "no self sign-up" in page.lower() or "setup" in page.lower()
+
+
+@needs_ocr
+def test_not_a_certificate_page_keeps_the_decision_buttons(app, admin):
+    rng = np.random.default_rng(5)
+    photo = cv2.imencode(".jpg", cv2.GaussianBlur(rng.integers(0, 255, (700, 900, 3), dtype=np.uint8), (41, 41), 0))[1]
+    r = admin.post("/check/single", data={"student_name": "Sneha Kulkarni",
+                                          "certificate": (io.BytesIO(photo.tobytes()), "selfie.jpg")},
+                   content_type="multipart/form-data")
+    job = job_id_from(r)
+    run(app)
+    page = admin.get(f"/jobs/{job}/items/0").get_data(as_text=True)
+    assert "Not a certificate: ask the student for the real one" in page
+    assert "Confirm Genuine" in page and "Confirm Fake" in page  # the teacher can still decide
+    assert "Comparison" not in page  # no empty comparison table

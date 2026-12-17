@@ -1,17 +1,16 @@
-{% extends "base.html" %}
-{% block title %}Sign in · Certificate Verification{% endblock %}
-{% block content %}
-<form class="card narrow" method="post">
+{% extends "_split.html" %}
+{% block title %}Sign in{% endblock %}
+{% block panel %}
+<form class="login-card" method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  {% if site.has_logo %}<img class="logo-preview" src="{{ url_for('admin.logo') }}" alt="">{% endif %}
-  <h1>Sign in{% if site.institution_name %} <span class="muted small">· {{ site.institution_name }}</span>{% endif %}</h1>
+  <h2>Login to your account</h2>
   <label class="field">E-mail
     <input type="email" name="email" value="{{ email }}" required autofocus autocomplete="username">
   </label>
   <label class="field">Password
     <input type="password" name="password" required autocomplete="current-password">
   </label>
-  <button class="btn primary" type="submit">Sign in</button>
-  <p class="small muted">No account? Ask the administrator of this computer to create one for you.</p>
+  <div class="login-actions"><button class="btn login" type="submit">Login</button></div>
+  <p class="login-help">No account or forgotten password? Ask the administrator of this system.</p>
 </form>
 {% endblock %}

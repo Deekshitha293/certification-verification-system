@@ -1,5 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Dashboard · Certificate Verifier{% endblock %}
+{% block title %}Dashboard{% endblock %}
+{% block banner %}
+<section class="idbanner" aria-label="Signed in">
+  <div class="id-orange"><span class="id-name">{{ g.user.name }}</span></div>
+  <div class="id-avatar" aria-hidden="true">{% for w in (g.user.name.split()|reject('in', ['Dr.', 'Dr', 'Prof.', 'Prof', 'Mr.', 'Mrs.', 'Ms.', 'Smt.', 'Shri'])|list)[:2] %}{{ w[0]|upper }}{% endfor %}</div>
+  <div class="id-grey">
+    <span class="id-role">{{ 'Administrator' if g.user.role == 'admin' else 'Staff' }}</span>
+    <span class="id-dept">{{ site.department or site.institution_name }}{% if site.academic_year %}, {{ site.academic_year }}{% endif %}</span>
+  </div>
+</section>
+<div class="idstrip"><span>Certificate verification</span><span>Today: {{ today }}</span></div>
+{% endblock %}
 {% block content %}
 {% if needs_setup %}<div class="alert alert-message">Finish setting up: <a href="{{ url_for('admin.welcome') }}">add your institution's name, logo and privacy settings</a>.</div>{% endif %}
 {% if not ocr %}<div class="alert alert-error">Tesseract OCR is not installed, so certificate pictures cannot be read (links still work). Run <code>setup_windows.bat</code> again for the download link.</div>{% endif %}
@@ -35,7 +46,7 @@
       {% for a in attention %}
       <li><span class="badge {{ a.final }}">{{ labels[a.final] }}</span>
         <a href="{{ url_for('main.item_page', job_id=a.job_id, idx=a.idx) }}">{{ a.student_name or a.source }}</a>{% if a.roll_number %} <span class="muted small">{{ a.roll_number }}</span>{% endif %}{% if a.is_demo %} <span class="demo-tag">DEMO</span>{% endif %}
-        <div class="small muted">{{ a.summary[:140] }}</div></li>
+        <div class="small muted">{{ a.summary|truncate(170, killwords=False, end='…') }}</div></li>
       {% endfor %}
     </ul>
     {% else %}<p class="muted">Nobody right now.</p>{% endif %}
@@ -46,11 +57,11 @@
     <ul class="plain">{% for j in recent %}<li><a href="{{ url_for('main.job_page', job_id=j.id) }}">{{ j.title }}</a>{% if j.is_demo %} <span class="demo-tag">DEMO</span>{% endif %}
       <span class="status-tag s-{{ j.display_status|replace(' ', '') }}">{{ j.display_status }}</span></li>{% endfor %}</ul>
     {% else %}<p class="muted">No batches yet.</p>{% endif %}
-    {% if g.user.role == 'admin' %}
+    {% if g.user.role == 'admin' and (demo_enabled or has_demo) %}
     <div class="demo-box">
       <p class="small muted">Want to try it first? The demo uses <strong>synthetic</strong> students and certificates (clearly marked DEMO) and contacts no website.</p>
       <div class="actions">
-        <form method="post" action="{{ url_for('admin.demo_load') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn" type="submit">Load demo data</button></form>
+        {% if demo_enabled %}<form method="post" action="{{ url_for('admin.demo_load') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn" type="submit">Load demo data</button></form>{% endif %}
         {% if has_demo %}<form method="post" action="{{ url_for('admin.demo_delete') }}" class="inline" data-confirm="Delete all demo batches?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn danger" type="submit">Delete all demo data</button></form>{% endif %}
       </div>
     </div>

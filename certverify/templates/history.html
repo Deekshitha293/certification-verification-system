@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Reports · Certificate Verifier{% endblock %}
+{% block title %}Reports{% endblock %}
 {% block content %}
 <h1>Batches &amp; reports</h1>
 <p class="muted">Open a batch to review it, finalize it and download its reports.{% if site.retention != 'keep' %} Uploaded certificate files are deleted automatically ({{ {'finalize': 'when a batch is finalized', '7': 'after 7 days', '30': 'after 30 days', '90': 'after 90 days'}[site.retention] }}); results stay until you delete the batch.{% endif %}</p>

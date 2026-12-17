@@ -1,11 +1,12 @@
 {% extends "base.html" %}
-{% block title %}{{ r.student_name or r.source }} · Certificate Verifier{% endblock %}
+{% block title %}{{ r.student_name or r.source }}{% endblock %}
 {% macro marked(a, b) -%}
   {%- for word, changed in highlight(a, b) -%}{% if changed %}<mark>{{ word }}</mark>{% else %}{{ word }}{% endif %} {% endfor -%}
 {%- endmacro %}
 {% block content %}
 {% set o = r.official or {} %}
 {% set oc = r.on_certificate or {} %}
+{% set notcert = r.technical.not_certificate and not r.review_status %}
 <div class="itemnav" id="review-nav"
      data-prev="{{ url_for('main.item_page', job_id=job.id, idx=nav.prev) if nav.prev is not none else '' }}"
      data-next="{{ url_for('main.item_page', job_id=job.id, idx=nav.next) if nav.next is not none else '' }}">
@@ -23,7 +24,7 @@
   <div class="verdict REVIEW"><div class="verdict-label">Checking…</div><p>This certificate is still being checked. Refresh in a moment.</p></div>
 {% else %}
 <div class="verdict {{ r.status }}">
-  <div class="verdict-label">{{ labels[r.status] }}{% if r.review_status %} <span class="small">(teacher decision by {{ r.reviewed_by or 'a teacher' }})</span>{% endif %}</div>
+  <div class="verdict-label">{% if notcert %}Not a certificate: ask the student for the real one{% else %}{{ labels[r.status] }}{% endif %}{% if r.review_status %} <span class="small">(teacher decision by {{ r.reviewed_by or 'a teacher' }})</span>{% endif %}</div>
   <p>{{ r.summary }}</p>
   {% if r.review_status %}<p class="small">Automatic result: {{ r.auto_label }}{% if r.review_note %} · Teacher's note: {{ r.review_note }}{% endif %}</p>{% endif %}
 </div>
@@ -51,6 +52,7 @@
 </section>
 
 {% if r.checked %}
+{% if not notcert %}
 <div class="grid3 evidence">
   <section class="card ev {{ 'ev-ok' if o.name else 'ev-none' }}">
     <h2>{{ 'Official certificate found' if o.name or r.findings|selectattr('code', 'equalto', 'OFFICIAL_FOUND')|list else 'Official certificate not confirmed' }}</h2>
@@ -93,6 +95,7 @@
   </table>
   <p class="small muted">Highlighted words differ from the official record.</p>
 </section>
+{% endif %}
 
 {% if r.duplicates %}
 <section class="card dup">

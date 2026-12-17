@@ -1,6 +1,6 @@
-# Certificate Verification System
+# Certificate Verification System: B.N.M. Institute of Technology
 
-Finds **fake online-course certificates** (Udemy, NPTEL / SWAYAM, Coursera, …) that students submit
+Built for **B.N.M. Institute of Technology, Bengaluru** in BNMIT's colours and layout. Finds **fake online-course certificates** (Udemy, NPTEL / SWAYAM, Coursera, …) that students submit
 through Google Forms or Microsoft Forms. It is built for teachers and evaluators who check
 certificates in bulk.
 
@@ -10,9 +10,10 @@ account, a paid API, a hosted database or an AI key. Student data stays on that 
 * [For Teachers](#for-teachers): install, start, check certificates, review, download, back up
 * [For Developers](#for-developers): architecture, tests, configuration, cost and upgrade path
 
-Screenshots (synthetic demo data): [dashboard](docs/screenshots/06-dashboard.png) ·
-[batch results](docs/screenshots/04-demo-batch.png) · [review screen](docs/screenshots/05-item-8.png) ·
-[duplicates](docs/screenshots/08-duplicates.png)
+Screenshots (made-up students): [sign-in](docs/screenshots/login.png) ·
+[dashboard](docs/screenshots/dashboard.png) · [batch results](docs/screenshots/batch-results.png) ·
+[a file that is not a certificate](docs/screenshots/not-a-certificate.png) ·
+[sign-in on a phone](docs/screenshots/login-mobile.png)
 
 ---
 
@@ -41,11 +42,14 @@ Screenshots (synthetic demo data): [dashboard](docs/screenshots/06-dashboard.png
   window opens and your browser shows the app at `http://127.0.0.1:8000`. **Keep the black
   window open** while you use the app. Starting it a second time just opens the browser again.
 * **Stop:** close the black window, or double-click `stop.bat`.
-* **First start:** a short wizard asks for your administrator account, institution name, logo
-  (optional), department, academic year and how long to keep certificate files.
-* **Try it safely:** on the dashboard, click **Load demo batch**. This loads 12 made-up
-  certificates (marked *SYNTHETIC DEMO*) so you can see every kind of result. Click
-  **Delete all demo data** when you are done.
+* **First start:** a short wizard asks for your administrator account, then the department,
+  academic year and how long to keep certificate files. The institution name and the BNMIT emblem
+  are already filled in. Upload the official high-resolution logo under *Admin → Settings* for
+  sharper printed reports.
+* **Who can sign in:** only people the administrator adds under *Admin → Staff accounts*. There is
+  no self sign-up. Staff see only their own batches.
+* **Demo data** is switched off in this production setup. Developers can enable it with
+  `ENABLE_DEMO=true`.
 
 **Colleagues on the same college network (optional):** start `start_lan.bat` instead. The black
 window then shows a second address (for example `http://192.168.1.25:8000`) that colleagues can
@@ -81,6 +85,16 @@ restart the computer while a batch is processing; it carries on where it stopped
 | **Genuine** | The issuer's official record matches: same certificate, same student, same course. |
 | **Fake** | There is hard evidence, for example a fake verification website, an ID that does not exist at the issuer, an edited name or course, or another person's certificate. |
 | **Needs review** | The app could not be sure, for example because the issuer's site was down, the platform can't be checked automatically, the scan is unreadable or the name matches only partly. **This is not an accusation.** |
+
+**Not a certificate.** If a student uploads something that isn't a certificate, the result is
+*Needs review* with a **Not a certificate** tag. Examples: a selfie, a timetable screenshot, a blank
+page, or a scan too blurred to read. The message tells you to ask the student for the real
+certificate PDF or its verification link. It is never marked Fake for this alone.
+
+**Sheet + files together.** If you upload the form's responses sheet **and** the ZIP of uploaded
+files, each file is attached to its student's row. Matching uses the USN in the file name, or else
+the respondent's name. Anything ambiguous stays a separate row, so a file is never attached to the
+wrong student. A student who submitted nothing is shown as "No certificate was submitted".
 
 The app **never marks a certificate Fake just because a website was unavailable**. Each result
 shows the evidence in plain language. *Advanced details* (collapsed by default) shows file hashes,

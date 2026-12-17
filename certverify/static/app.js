@@ -1,5 +1,11 @@
 "use strict";
 (function () {
+  // ---- mark the current section in the main navigation
+  const navLinks = Array.from(document.querySelectorAll(".mainnav > a"));
+  const here = navLinks.filter((a) => { const p = new URL(a.href).pathname; return p === "/" ? location.pathname === "/" : location.pathname.startsWith(p); })
+    .sort((a, b) => new URL(b.href).pathname.length - new URL(a.href).pathname.length)[0];
+  if (here) here.setAttribute("aria-current", "page");
+
   // ---- tabs on the start page
   const tabs = document.querySelectorAll(".tab");
   function showTab(name) {
@@ -92,6 +98,7 @@
       const badge = el("td", {}, [el("span", { class: "badge " + (r.status || "PENDING"), text: r.status_label })]);
       if (r.review_status) badge.append(el("span", { class: "teacher", text: "teacher decision" }));
       (r.duplicates || []).forEach((d) => badge.append(el("span", { class: "teacher", text: d.category })));
+      if (r.technical && r.technical.not_certificate) badge.append(el("span", { class: "flag-notcert", text: "Not a certificate" }));
       const row = el("tr", { class: "row", tabindex: "0", "aria-expanded": String(open.has(r.index)) }, [
         el("td", { text: String(r.index + 1) }),
         badge,

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from .engine import split_links
 from .extract import SUPPORTED_EXT
 from .models import Submission
-from .names import looks_like_person_name
+from .names import MATCH, compare_names, looks_like_person_name
 
 
 class BatchError(Exception):
@@ -234,6 +234,39 @@ def collect_files(uploads: list[tuple[str, bytes]], max_files: int, max_unzipped
     if not subs:
         raise BatchError("No PDF or image certificates were found in the upload.")
     return subs, skipped
+
+
+def _alnum(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def attach_files_to_rows(rows: list[Submission], files: list[Submission]) -> tuple[list[Submission], int]:
+    """Put each uploaded certificate file on its student's sheet row.
+
+    Google Forms gives a responses sheet and, separately, a Drive folder of the
+    uploaded files named '<file> - <respondent>'. A file is attached to a row when
+    exactly one row matches it by roll number / USN found in the file name, or else
+    by the respondent name in the file name. Anything ambiguous stays a separate
+    item, so nothing is ever attached to the wrong student.
+    Returns (all submissions, number of files attached).
+    """
+    attached = 0
+    leftover: list[Submission] = []
+    for f in files:
+        stem = _alnum(os.path.splitext(_base(f.file_name))[0])
+        by_roll = [r for r in rows if r.file_bytes is None and len(_alnum(r.roll_number)) >= 5
+                   and _alnum(r.roll_number) in stem]
+        matches = by_roll or ([r for r in rows if r.file_bytes is None and r.student_name and f.student_name
+                               and compare_names(r.student_name, f.student_name) == MATCH]
+                              if f.name_from_filename else [])
+        if len(matches) == 1:
+            row = matches[0]
+            row.file_bytes, row.file_name = f.file_bytes, f.file_name
+            row.source = f"{row.source} + file {_base(f.file_name)}"[:300]
+            attached += 1
+        else:
+            leftover.append(f)
+    return rows + leftover, attached
 
 
 TEMPLATE_HEADERS = ["Student Name", "Roll Number", "Email", "Course Name", "Certificate Verification Link"]

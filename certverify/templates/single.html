@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Check one certificate · Certificate Verifier{% endblock %}
+{% block title %}Check one certificate{% endblock %}
 {% block content %}
 <form class="card narrow" method="post" action="{{ url_for('main.check_single') }}" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

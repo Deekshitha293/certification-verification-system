@@ -52,6 +52,11 @@ meta = Table("meta", metadata,
              Column("key", String(64), primary_key=True),
              Column("value", Text, nullable=False))
 
+# Results are stored as JSON; an item is a duplicate when its "duplicates" list is
+# not empty. (A plain LIKE on "DUPLICATE" also matched the empty list: LIKE is
+# case-insensitive in SQLite.)
+HAS_DUPLICATES = '%"duplicates": [{%'
+
 users = Table(
     "users", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
@@ -297,7 +302,7 @@ class Database:
         counts = {r.s: r.n for r in rows}
         counts["checked"] = sum(counts.values())
         counts["duplicates"] = c.execute(select(func.count()).select_from(items).where(and_(
-            items.c.job_id == job_id, items.c.result.like('%"DUPLICATE%')))).scalar_one()
+            items.c.job_id == job_id, items.c.result.like(HAS_DUPLICATES)))).scalar_one()
         counts["reviewed"] = c.execute(select(func.count()).select_from(items).where(
             and_(items.c.job_id == job_id, items.c.review_status.is_not(None)))).scalar_one()
         return counts
@@ -422,14 +427,14 @@ class Database:
                 *cond, items.c.auto_status == "REVIEW",
                 or_(items.c.review_status.is_(None), items.c.review_status == "REVIEW")))).scalar_one()
             counts["duplicates"] = c.execute(select(func.count()).select_from(base).where(and_(
-                *cond, items.c.result.like('%"DUPLICATE%')))).scalar_one()
+                *cond, items.c.result.like(HAS_DUPLICATES)))).scalar_one()
         return counts
 
     def duplicate_items(self, user_id: int | None, job_id: str | None = None) -> list[dict]:
         q = (select(items.c.job_id, items.c.idx, items.c.student_name, items.c.source, items.c.result,
                     items.c.checked_at, jobs.c.title, jobs.c.created_at)
              .select_from(items.join(jobs, jobs.c.id == items.c.job_id))
-             .where(and_(items.c.state == CHECKED, items.c.result.like('%"DUPLICATE%')))
+             .where(and_(items.c.state == CHECKED, items.c.result.like(HAS_DUPLICATES)))
              .order_by(jobs.c.created_at, items.c.idx))
         if user_id is not None:
             q = q.where(jobs.c.created_by == user_id)

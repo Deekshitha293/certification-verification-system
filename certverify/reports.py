@@ -67,7 +67,10 @@ def _safe_cell(value: Any) -> Any:
 def institution_lines(site: dict | None, job: dict[str, Any] | None = None) -> list[str]:
     """Institution / department / class lines for report headers (all optional)."""
     site = site or {}
-    lines = [site.get("institution_name", "")]
+    name = site.get("institution_name", "")
+    if name and site.get("institution_address"):
+        name = f"{name}, {site['institution_address']}"
+    lines = [name]
     dept = " · ".join(x for x in (site.get("department", ""), site.get("academic_year", "")) if x)
     lines.append(dept)
     if job and job.get("class_section"):

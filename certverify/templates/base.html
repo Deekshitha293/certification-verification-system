@@ -3,20 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Certificate Verifier{% endblock %}</title>
+  <title>{% block title %}Certificate Verification{% endblock %} · {{ site.institution_name or 'BNMIT' }}</title>
+  <link rel="icon" href="{{ url_for('static', filename='bnmit-emblem.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body>
+<body class="{% block bodyclass %}{% endblock %}">
+{% block page %}
+  <a class="skip" href="#content">Skip to content</a>
   <header class="topbar">
     <a class="brand" href="{{ url_for('main.index') }}">
-      {% if site.has_logo %}<img class="sitelogo" src="{{ url_for('admin.logo') }}" alt="">{% else %}<span class="logo" aria-hidden="true">✓</span>{% endif %}
-      <span>Certificate Verifier{% if site.institution_name %}<span class="inst">{{ site.institution_name }}</span>{% endif %}</span>
+      <img class="emblem" src="{{ emblem }}" alt="">
+      <span class="brand-text"><span class="brand-name">{{ site.institution_name or 'B.N.M. Institute of Technology' }}</span>
+        <span class="brand-app">Certificate Verification</span></span>
     </a>
     {% if g.user %}
-    <nav aria-label="Main">
-      <a href="{{ url_for('main.index') }}">Dashboard</a>
+    <nav class="mainnav" aria-label="Main">
+      <a href="{{ url_for('main.index') }}">Home</a>
       <a href="{{ url_for('main.new_batch') }}">New batch</a>
-      <a href="{{ url_for('main.reviews') }}">Review pending</a>
+      <a href="{{ url_for('main.single') }}">Check one</a>
+      <a href="{{ url_for('main.reviews') }}">Review</a>
       <a href="{{ url_for('main.history') }}">Reports</a>
       {% if g.user.role == 'admin' %}
       <details class="menu"><summary>Admin</summary>
@@ -28,15 +33,16 @@
         </div>
       </details>
       {% endif %}
-      <a href="{{ url_for('auth.account') }}" title="My account">{{ g.user.name }}</a>
+      <a href="{{ url_for('auth.account') }}" title="My account">My account</a>
       <form method="post" action="{{ url_for('auth.logout') }}" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="linklike" type="submit">Sign out</button>
+        <button class="linklike" type="submit">Logout</button>
       </form>
     </nav>
     {% endif %}
   </header>
-  <main class="wrap">
+  {% block banner %}{% endblock %}
+  <main class="wrap" id="content">
     {% with messages = get_flashed_messages(with_categories=true) %}
       {% for category, message in messages %}
         <div class="alert alert-{{ category }}" role="alert">{{ message }}</div>
@@ -44,8 +50,10 @@
     {% endwith %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="foot">Runs on this computer only; nothing is uploaded to any cloud service.
-    {% if site.department %}{{ site.department }}{% if site.academic_year %} · {{ site.academic_year }}{% endif %}{% endif %}</footer>
+  <footer class="foot">{{ site.institution_name }}{% if site.institution_address %}, {{ site.institution_address }}{% endif %}
+    {% if site.department %}<br>{{ site.department }}{% if site.academic_year %}, {{ site.academic_year }}{% endif %}{% endif %}
+    <br>Certificate data stays on this computer. Access is limited to accounts created by the administrator.</footer>
+{% endblock %}
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

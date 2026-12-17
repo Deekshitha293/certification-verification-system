@@ -53,7 +53,7 @@ def test_unknown_site_needs_review(official_fetcher):
 def test_no_link(official_fetcher):
     r = run(Submission("Row 8", student_name="Priya Sharma"), official_fetcher)
     assert r.status == REVIEW
-    assert "NO_LINK" in codes(r)
+    assert "NOTHING_SUBMITTED" in codes(r)
 
 
 def test_issuer_unreachable_is_review_not_fake():

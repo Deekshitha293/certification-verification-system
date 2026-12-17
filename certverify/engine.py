@@ -100,6 +100,34 @@ def _platform_from_text(text: str) -> str:
     return ""
 
 
+# Wording found on every course certificate we know of ("Certificate of
+# Completion", "This is to certify", "NPTEL Online Certification", badges...).
+_CERT_WORDS = ("certificate", "certify", "certifies", "certified", "certification", "completion",
+               "completed", "awarded", "accomplishment", "credential", "diploma", "achievement",
+               "successfully", "badge", "honour", "honor", "elite")
+NOT_CERTIFICATE = "NOT_CERTIFICATE"
+
+
+def looks_like_certificate(text: str) -> bool:
+    """True when the text carries certificate wording or an issuer's name.
+    Tolerates OCR noise ("certiflcate", "c0mpletion") with a fuzzy match."""
+    if _platform_from_text(text):
+        return True
+    low = (text or "").lower().replace("0", "o").replace("1", "i")
+    if any(L.PLATFORMS[k].name.lower() in low for k in L.PLATFORMS):
+        return True
+    for token in set(re.findall(r"[a-z]{5,}", low)):
+        for word in _CERT_WORDS:
+            if token == word or token.startswith(word) or (
+                    len(word) >= 7 and len(token) >= 7 and fuzz.ratio(token, word) >= 85):
+                return True
+    return False
+
+
+def _readable_chars(text: str) -> int:
+    return len(re.sub(r"[^A-Za-z0-9]", "", text or ""))
+
+
 def _platform_name(key: str) -> str:
     return L.PLATFORMS[key].name if key in L.PLATFORMS else key
 
@@ -218,6 +246,9 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
     if ex and ex.ocr_text and (text_platform == "udemy" or any(c.platform == "udemy" for c in candidates)):
         _add_udemy_ocr_candidates(ex, ctx, r, candidates)
 
+    if ex and _not_a_certificate(ex, candidates, r) and not candidates:
+        return  # nothing on it to verify; the teacher must ask for the real certificate
+
     platform = next((c.platform for c in candidates if c.cid), "") or next(
         (c.platform for c in candidates), "") or text_platform
     r.platform = _platform_name(platform) if platform else ""
@@ -232,7 +263,10 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
 
     ids = [c for c in candidates if c.cid and c.platform == platform]
     if not platform:
-        if not found_links:
+        if not found_links and not file_bytes:
+            r.add(WARN, "NOTHING_SUBMITTED", "No certificate was submitted for this student: no file and no "
+                                             "verification link. Ask the student to submit the certificate.")
+        elif not found_links:
             r.add(WARN, "NO_LINK", "No verification link or certificate id was found. Ask the student for "
                                    "the official verification link.")
         return
@@ -283,6 +317,28 @@ def _verify(sub: Submission, ctx: Context, r: Result, artifacts: dict) -> None:
     _compare_with_official(platform, lookup, ex, sub, ctx, r, chosen)
     if platform in _PAGE_PARSED and not validated:
         _apply_unvalidated_policy(platform, r)
+
+
+def _not_a_certificate(ex: Extracted, candidates: list, r: Result) -> bool:
+    """Flag uploads that are not certificates (photos, screenshots, blank or
+    unrelated documents). Never decides "Fake": the teacher asks for the real one."""
+    from_file = [c for c in candidates if c.where != "submitted link"]
+    if from_file or looks_like_certificate(ex.text):
+        return False
+    if not ex.text_layer and not ex.ocr_text and any("OCR is not installed" in n for n in ex.notes):
+        return False  # cannot read images on this computer: do not guess
+    if _readable_chars(ex.text) < 25:
+        message = ("This file does not look like a certificate: no readable text was found on it (it may be a "
+                   "photo, a blank page or a very blurred scan). Ask the student to upload the certificate "
+                   "itself: the PDF downloaded from the course website, or its official verification link.")
+    else:
+        message = ("This file does not look like a certificate: it has no certificate wording (such as "
+                   "'Certificate of Completion') and no course platform's name or verification link. Ask "
+                   "the student to upload the certificate itself: the PDF downloaded from the course website, "
+                   "or its official verification link.")
+    r.add(WARN, NOT_CERTIFICATE, message)
+    r.technical["not_certificate"] = True
+    return True
 
 
 def _record_lookup(r: Result, lookup: Lookup) -> None:
@@ -603,7 +659,7 @@ def decide(r: Result) -> None:
                 f.level = INFO
 
     fails = [f for f in r.findings if f.level == FAIL]
-    warns = [f for f in r.findings if f.level == WARN]
+    warns = sorted((f for f in r.findings if f.level == WARN), key=lambda f: f.code != NOT_CERTIFICATE)
     if fails:
         r.status, r.summary = FAKE, fails[0].message
     elif confirmed and not warns:
