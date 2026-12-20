@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block banner %}
+<section class="idbanner" aria-label="Signed in">
+  <div class="id-orange"><span class="id-name">{{ g.user.name }}</span></div>
+  <div class="id-avatar" aria-hidden="true">{% for w in (g.user.name.split()|reject('in', ['Dr.', 'Dr', 'Prof.', 'Prof', 'Mr.', 'Mrs.', 'Ms.', 'Smt.', 'Shri'])|list)[:2] %}{{ w[0]|upper }}{% endfor %}</div>
+  <div class="id-grey">
+    <span class="id-role">{{ 'Administrator' if g.user.role == 'admin' else 'Staff' }}</span>
+    <span class="id-dept">{{ site.department or site.institution_name }}{% if site.academic_year %}, {{ site.academic_year }}{% endif %}</span>
+  </div>
+</section>
+<div class="idstrip"><span>Certificate verification</span><span>Today: {{ today }}</span></div>
+{% endblock %}
+{% block content %}
+{% if needs_setup %}<div class="alert alert-message">Finish setting up: <a href="{{ url_for('admin.welcome') }}">add your institution's name, logo and privacy settings</a>.</div>{% endif %}
+{% if not ocr %}<div class="alert alert-error">Tesseract OCR is not installed, so certificate pictures cannot be read (links still work). Run <code>setup_windows.bat</code> again for the download link.</div>{% endif %}
+
+<div class="actionsbar">
+  <a class="bigaction primary" href="{{ url_for('main.new_batch') }}"><strong>New batch</strong><span>A class's form responses, files or links</span></a>
+  <a class="bigaction" href="{{ url_for('main.single') }}"><strong>Check one certificate</strong><span>A link or a file</span></a>
+  <a class="bigaction" href="{{ url_for('main.reviews') }}"><strong>Review pending{% if counts.pending %} <span class="pill">{{ counts.pending }}</span>{% endif %}</strong><span>Certificates waiting for you</span></a>
+  <a class="bigaction" href="{{ url_for('main.history') }}"><strong>View reports</strong><span>All batches and downloads</span></a>
+</div>
+
+<div class="stats six">
+  <div class="stat"><span class="n">{{ counts.submitted }}</span>Submitted</div>
+  <div class="stat GENUINE"><span class="n">{{ counts.get('GENUINE', 0) }}</span>Genuine</div>
+  <div class="stat FAKE"><span class="n">{{ counts.get('FAKE', 0) }}</span>Fake</div>
+  <div class="stat REVIEW"><span class="n">{{ counts.get('REVIEW', 0) }}</span>Needs review</div>
+  <a class="stat" href="{{ url_for('main.reviews') }}"><span class="n">{{ counts.pending }}</span>Pending reviews</a>
+  <a class="stat" href="{{ url_for('main.duplicates') }}"><span class="n">{{ counts.duplicates }}</span>Duplicates</a>
+</div>
+
+{% if processing %}
+<section class="card">
+  <h2>Processing now</h2>
+  <ul class="plain">{% for j in processing %}<li><a href="{{ url_for('main.job_page', job_id=j.id) }}">{{ j.title }}</a>{% if j.is_demo %} <span class="demo-tag">DEMO</span>{% endif %} <span class="muted">{{ j.done }} of {{ j.total }} checked</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+<div class="grid2">
+  <section class="card">
+    <h2>Students needing attention</h2>
+    {% if attention %}
+    <ul class="plain attention">
+      {% for a in attention %}
+      <li><span class="badge {{ a.final }}">{{ labels[a.final] }}</span>
+        <a href="{{ url_for('main.item_page', job_id=a.job_id, idx=a.idx) }}">{{ a.student_name or a.source }}</a>{% if a.roll_number %} <span class="muted small">{{ a.roll_number }}</span>{% endif %}{% if a.is_demo %} <span class="demo-tag">DEMO</span>{% endif %}
+        <div class="small muted">{{ a.summary|truncate(170, killwords=False, end='…') }}</div></li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="muted">Nobody right now.</p>{% endif %}
+  </section>
+  <section class="card">
+    <h2>Recent batches</h2>
+    {% if recent %}
+    <ul class="plain">{% for j in recent %}<li><a href="{{ url_for('main.job_page', job_id=j.id) }}">{{ j.title }}</a>{% if j.is_demo %} <span class="demo-tag">DEMO</span>{% endif %}
+      <span class="status-tag s-{{ j.display_status|replace(' ', '') }}">{{ j.display_status }}</span></li>{% endfor %}</ul>
+    {% else %}<p class="muted">No batches yet.</p>{% endif %}
+    {% if g.user.role == 'admin' and (demo_enabled or has_demo) %}
+    <div class="demo-box">
+      <p class="small muted">Want to try it first? The demo uses <strong>synthetic</strong> students and certificates (clearly marked DEMO) and contacts no website.</p>
+      <div class="actions">
+        {% if demo_enabled %}<form method="post" action="{{ url_for('admin.demo_load') }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn" type="submit">Load demo data</button></form>{% endif %}
+        {% if has_demo %}<form method="post" action="{{ url_for('admin.demo_delete') }}" class="inline" data-confirm="Delete all demo batches?"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn danger" type="submit">Delete all demo data</button></form>{% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

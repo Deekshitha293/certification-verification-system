@@ -1,0 +1,16 @@
+{% extends "_split.html" %}
+{% block title %}Sign in{% endblock %}
+{% block panel %}
+<form class="login-card" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <h2>Login to your account</h2>
+  <label class="field">E-mail
+    <input type="email" name="email" value="{{ email }}" required autofocus autocomplete="username">
+  </label>
+  <label class="field">Password
+    <input type="password" name="password" required autocomplete="current-password">
+  </label>
+  <div class="login-actions"><button class="btn login" type="submit">Login</button></div>
+  <p class="login-help">No account or forgotten password? Ask the administrator of this system.</p>
+</form>
+{% endblock %}

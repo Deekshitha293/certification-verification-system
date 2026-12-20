@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}New batch{% endblock %}
+{% block content %}
+<h1>New batch</h1>
+<p class="muted">One batch = one class or one assignment. Add whatever you collected; you can combine a sheet, files and links.</p>
+{% if not ocr %}<div class="alert alert-error">Tesseract OCR is not installed, so certificate pictures cannot be read. Links still work.</div>{% endif %}
+<form class="card" method="post" action="{{ url_for('main.create_batch') }}" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="grid2">
+    <label class="field"><span class="step">1</span> Batch name
+      <input type="text" name="title" required maxlength="300" placeholder="e.g. 6th Sem AIML - Coursera Certificates"></label>
+    <label class="field"><span class="step">2</span> Class / section <span class="muted">(optional)</span>
+      <input type="text" name="class_section" maxlength="200" placeholder="e.g. 6th Sem AIML - Section A"></label>
+  </div>
+  {% include "_uploads.html" %}
+  <div class="actions">
+    <button class="btn primary" type="submit" name="action" value="start">Start checking</button>
+    <button class="btn" type="submit" name="action" value="draft">Save as draft (add more later)</button>
+  </div>
+</form>
+{% endblock %}

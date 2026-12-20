@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}My account{% endblock %}
+{% block content %}
+<div class="card narrow">
+  <h1>My account</h1>
+  <dl class="kv"><dt>Name</dt><dd>{{ g.user.name }}</dd><dt>E-mail</dt><dd>{{ g.user.email }}</dd>
+      <dt>Role</dt><dd>{{ 'Administrator' if g.user.role == 'admin' else 'Staff' }}</dd></dl>
+  <h2>Change password</h2>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="field">Current password <input type="password" name="current_password" required autocomplete="current-password"></label>
+    <label class="field">New password <span class="muted">(at least {{ config.MIN_PASSWORD_LENGTH }} characters)</span>
+      <input type="password" name="new_password" required minlength="{{ config.MIN_PASSWORD_LENGTH }}" autocomplete="new-password"></label>
+    <label class="field">Repeat new password <input type="password" name="new_password2" required autocomplete="new-password"></label>
+    <button class="btn primary" type="submit">Change password</button>
+  </form>
+</div>
+{% endblock %}

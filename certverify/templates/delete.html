@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Delete{% endblock %}
+{% block content %}
+<div class="card narrow">
+  <h1>Delete “{{ job.title }}”?</h1>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if job.phase != 'draft' and info.files %}
+    <label class="choice"><input type="radio" name="what" value="files" checked>
+      <span><strong>Delete only the uploaded certificate files</strong> ({{ info.files }} file(s)).<br>
+      <span class="small muted">Keeps the results, file fingerprints (SHA-256, used to spot duplicates later), teacher decisions and reports.</span></span></label>
+    {% endif %}
+    <label class="choice"><input type="radio" name="what" value="all" {% if job.phase == 'draft' or not info.files %}checked{% endif %}>
+      <span><strong>Delete the whole batch</strong><br>
+      <span class="small muted">Removes {{ info.items }} result(s){% if info.decisions %}, <strong>{{ info.decisions }} teacher decision(s)</strong>{% endif %}, uploaded files, official copies and fingerprints. Reports can no longer be downloaded.
+      The activity log keeps a one-line record that the batch was deleted (no certificate contents).</span></span></label>
+    {% if info.decisions %}<div class="alert alert-error">This batch contains {{ info.decisions }} teacher decision(s). Download the reports first if you need them.</div>{% endif %}
+    <label class="inline-check"><input type="checkbox" name="confirm" value="1" required> I understand this cannot be undone.</label>
+    <div class="actions spaced">
+      <button class="btn danger" type="submit">Delete</button>
+      <a class="btn" href="{{ url_for('main.job_page', job_id=job.id) }}">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

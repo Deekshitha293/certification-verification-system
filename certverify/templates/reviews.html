@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Review pending{% endblock %}
+{% block content %}
+<h1>Review pending</h1>
+<p class="muted">Certificates the system could not decide on its own. Open one, compare, and press Genuine / Fake. After each decision the next pending certificate opens.</p>
+{% if rows %}
+<p><a class="btn primary" href="{{ url_for('main.item_page', job_id=rows[0].job_id, idx=rows[0].idx) }}">Start reviewing ({{ rows|length }})</a></p>
+<div class="tablewrap"><table class="results">
+  <thead><tr><th>Student</th><th>Why</th><th>Platform</th><th>Batch</th><th></th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr><td>{{ r.student_name or r.source }}{% if r.roll_number %}<div class="sub">{{ r.roll_number }}</div>{% endif %}{% if r.review_status %}<span class="teacher">kept as 'Needs review'</span>{% endif %}</td>
+      <td>{{ r.summary }}</td><td>{{ r.platform or '—' }}</td>
+      <td>{{ r.title }}{% if r.is_demo %} <span class="demo-tag">DEMO</span>{% endif %}{% if r.phase == 'finalized' %} <span class="muted small">(finalized)</span>{% endif %}</td>
+      <td><a href="{{ url_for('main.item_page', job_id=r.job_id, idx=r.idx) }}">Review</a></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<div class="card"><p>Nothing is waiting for review. 🎉</p></div>
+{% endif %}
+{% endblock %}

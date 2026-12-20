@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }}{% endblock %}
+{% block content %}
+<div class="jobhead">
+  <div>
+    <h1>{{ job.title }} {% if job.is_demo %}<span class="demo-tag big">DEMO – synthetic data</span>{% endif %}</h1>
+    <p class="muted small">{% if job.class_section %}{{ job.class_section }} · {% endif %}Created {{ job.created_at[:16].replace('T', ' ') }} UTC{% if job.owner_name %} by {{ job.owner_name }}{% endif %}
+      · <span class="status-tag s-{{ job.display_status|replace(' ', '') }}" id="display-status">{{ job.display_status }}</span></p>
+  </div>
+  {% if job.phase != 'draft' %}
+  <div class="downloads" aria-label="Download results">
+    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='xlsx') }}" title="One row per student: USN, name, course, status, reason">⬇ Excel sheet</a>
+    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='pdf') }}" title="Totals and one line per student, with a sign-off line">⬇ Summary PDF</a>
+  </div>
+  {% endif %}
+</div>
+
+<ol class="flow" aria-label="Batch progress">
+  {% for step in ['Draft', 'Processing', 'Needs Review', 'Completed'] %}
+  <li class="{{ 'current' if step == job.display_status else '' }}">{{ step }}</li>
+  {% endfor %}
+</ol>
+
+{% if job.phase == 'draft' %}
+<section class="card">
+  <h2>Draft: {{ draft_items|length }} certificate(s) added so far</h2>
+  {% if draft_items %}
+  <details><summary>Show what was added</summary>
+    <ul class="small">{% for it in draft_items %}<li>{{ it.source }}{% if it.student_name %} – {{ it.student_name }}{% endif %}{% if it.file_name %} · file{% endif %}{% if it.link %} · link{% endif %}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if job.notes %}<ul class="small muted">{% for n in job.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+  <form method="post" action="{{ url_for('main.job_add', job_id=job.id) }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% include "_uploads.html" %}
+    <div class="actions">
+      <button class="btn" type="submit" name="action" value="add">Add to draft</button>
+      <button class="btn primary" type="submit" name="action" value="start">Add and start checking</button>
+    </div>
+  </form>
+  {% if draft_items %}
+  <form method="post" action="{{ url_for('main.job_start', job_id=job.id) }}" class="spaced">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn primary" type="submit">▶ Start checking {{ draft_items|length }} certificate(s)</button>
+  </form>
+  {% endif %}
+  <p class="small spaced"><a href="{{ url_for('main.job_delete', job_id=job.id) }}">Discard this draft</a></p>
+</section>
+{% else %}
+<div id="job" data-job="{{ job.id }}" data-api="{{ url_for('main.job_api', job_id=job.id) }}"
+     data-item="{{ url_for('main.item_page', job_id=job.id, idx=0)[:-1] }}">
+  <div class="progress" id="progress" role="status" aria-live="polite">
+    <div class="bar"><div class="fill"></div></div>
+    <span class="label">Checking certificates…</span>
+  </div>
+  <div class="alert alert-error" id="job-error" hidden></div>
+
+  <div class="stats" id="stats">
+    <button class="stat" data-filter="ALL"><span class="n" data-count="ALL">0</span>Total</button>
+    <button class="stat GENUINE" data-filter="GENUINE"><span class="n" data-count="GENUINE">0</span>Genuine</button>
+    <button class="stat FAKE" data-filter="FAKE"><span class="n" data-count="FAKE">0</span>Fake</button>
+    <button class="stat REVIEW" data-filter="REVIEW"><span class="n" data-count="REVIEW">0</span>Needs review</button>
+    <button class="stat" data-filter="DUP"><span class="n" data-count="DUP">0</span>Duplicates</button>
+  </div>
+  <p class="small muted" id="reviewed-note"></p>
+
+  {% if job.phase == 'finalized' %}
+  <section class="card finalized">
+    <h2>✓ Completed</h2>
+    <p class="small">Finalized {{ (job.finalized_at or '')[:16].replace('T', ' ') }} UTC. Teacher decisions are locked.{% if job.files_deleted_at %} Uploaded certificate files have been deleted (retention setting); results and decisions are kept.{% endif %}</p>
+    <p class="small">Download the final <strong>Excel sheet</strong> and <strong>Summary PDF</strong> with the buttons at the top of this page.</p>
+    <form method="post" action="{{ url_for('main.job_reopen', job_id=job.id) }}" class="inline" data-confirm="Reopen this batch? Decisions stay, but can be changed again.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn small" type="submit">Reopen batch</button>
+    </form>
+  </section>
+  {% else %}
+  <section class="card" id="finalize-box" {% if job.display_status != 'Needs Review' %}hidden{% endif %}>
+    <h2>Finished checking: review, then finalize</h2>
+    <p class="small muted">Open each 'Needs review' result (or use <a href="{{ url_for('main.reviews') }}">Review pending</a>), decide, then finalize. Finalizing locks the decisions and marks the Excel sheet and Summary PDF as final.</p>
+    <form method="post" action="{{ url_for('main.job_finalize', job_id=job.id) }}" class="rowform">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="inline-check"><input type="checkbox" name="accept_pending" value="1"> finalize even if some results still need review</label>
+      <button class="btn primary" type="submit">Finalize batch</button>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if job.notes %}
+  <details class="notes"><summary>About this upload</summary>
+    <ul>{% for n in job.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Search name, roll number, ID…" aria-label="Search results">
+    <div class="toolbar-actions">
+      {% if job.phase != 'finalized' %}
+      <form method="post" action="{{ url_for('main.job_recheck', job_id=job.id) }}" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn" type="submit" title="Useful when a platform was unreachable. Teacher decisions are kept.">↻ Check 'Needs review' again</button>
+      </form>
+      {% endif %}
+      <a class="btn danger" href="{{ url_for('main.job_delete', job_id=job.id) }}">Delete…</a>
+    </div>
+  </div>
+  <div class="tablewrap">
+    <table class="results" id="results">
+      <thead><tr><th>#</th><th>Status</th><th>Student</th><th>Reason</th><th>Platform / ID</th><th>Source</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="empty muted" id="empty" hidden>No results match.</p>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

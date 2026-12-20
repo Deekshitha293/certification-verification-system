@@ -1,0 +1,22 @@
+<h2 class="spaced"><span class="step">3</span> Add certificates</h2>
+<div class="grid3">
+  <div>
+    <h3>Form responses sheet</h3>
+    <p class="small muted">Google Forms: Responses → ⋮ → <em>Download responses (.csv)</em>. Microsoft Forms: <em>Open results in Excel</em>.</p>
+    <label class="drop" data-drop><input type="file" name="sheet" accept=".xlsx,.xlsm,.csv">
+      <span class="drop-text">Drop .xlsx / .csv or <u>browse</u></span><span class="drop-files"></span></label>
+    <p class="small muted"><a href="{{ url_for('main.template_csv') }}">Recommended form columns</a></p>
+  </div>
+  <div>
+    <h3>Certificate files or ZIP</h3>
+    <p class="small muted">PDFs / images, or the ZIP of the form's Google Drive upload folder.</p>
+    <label class="drop" data-drop><input type="file" name="files" accept="{{ accept_files }}" multiple>
+      <span class="drop-text">Drop PDFs, images or a ZIP or <u>browse</u></span><span class="drop-files"></span></label>
+    <p class="small muted">Files named <code>certificate - Student Name.pdf</code> are matched to the student.</p>
+  </div>
+  <div>
+    <h3>Links</h3>
+    <p class="small muted">One per line. Optionally <code>Student Name, link</code>.</p>
+    <label class="field"><textarea name="links" rows="6" placeholder="Priya Sharma, https://ude.my/UC-...&#10;https://coursera.org/verify/..."></textarea></label>
+  </div>
+</div>

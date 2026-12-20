@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<form class="card narrow" method="post" enctype="multipart/form-data">
+  <h1>Institution &amp; privacy settings</h1>
+  {% set n0 = 1 %}
+  {% include "_settings_form.html" %}
+  <div class="actions spaced"><button class="btn primary" type="submit">Save settings</button></div>
+</form>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Welcome{% endblock %}
+{% block content %}
+<form class="card narrow" method="post" action="{{ url_for('admin.welcome') }}" enctype="multipart/form-data">
+  <h1>Welcome! A few details</h1>
+  <p class="muted">Step 1 (your administrator account) is done. Everything below is optional and can be changed later under <em>Admin → Institution &amp; privacy settings</em>.</p>
+  {% set n0 = 2 %}
+  {% include "_settings_form.html" %}
+  <h2><span class="step">7</span> Finish</h2>
+  <div class="actions">
+    <button class="btn primary" type="submit">Finish and go to the dashboard</button>
+  </div>
+</form>
+{% endblock %}

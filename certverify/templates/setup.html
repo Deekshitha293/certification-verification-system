@@ -1,0 +1,26 @@
+{% extends "_split.html" %}
+{% block title %}First-time setup{% endblock %}
+{% block panel %}
+<div class="login-card">
+  <h2>First-time setup</h2>
+  {% if not valid %}
+    <p>No accounts exist yet. To create the first administrator, open the setup link printed in the window where
+       the application is running. It looks like <code>http://127.0.0.1:8000/setup?token=…</code></p>
+    <p class="login-help">The link is also saved in <code>data\setup_token.txt</code> on the computer running the
+       app. Alternatively run <code>python run.py create-admin</code> there.</p>
+  {% else %}
+    <p class="login-help">Step 1 of 2: create the administrator account. Administrators add the colleagues who may
+       use this system. Step 2 sets the department and how long files are kept.</p>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <label class="field">Your name <input type="text" name="name" required maxlength="200" autocomplete="name"></label>
+      <label class="field">E-mail <input type="email" name="email" required autocomplete="username"></label>
+      <label class="field">Password (at least {{ config.MIN_PASSWORD_LENGTH }} characters)
+        <input type="password" name="password" required minlength="{{ config.MIN_PASSWORD_LENGTH }}" autocomplete="new-password"></label>
+      <label class="field">Repeat password <input type="password" name="password2" required autocomplete="new-password"></label>
+      <div class="login-actions"><button class="btn login" type="submit">Create administrator</button></div>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

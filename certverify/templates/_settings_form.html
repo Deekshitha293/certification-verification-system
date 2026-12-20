@@ -1,0 +1,17 @@
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<h2><span class="step">{{ n0 }}</span> Institution name</h2>
+<label class="field">Shown on every screen and report <input type="text" name="institution_name" maxlength="200" value="{{ site.institution_name }}" required></label>
+<label class="field">Address line <input type="text" name="institution_address" maxlength="200" value="{{ site.institution_address }}"></label>
+<h2><span class="step">{{ n0 + 1 }}</span> Logo <span class="muted small">(optional)</span></h2>
+<p class="small muted">The BNMIT emblem is used by default. For sharper printed reports, upload the official high-resolution logo here.</p>
+{% if site.has_logo %}<p><img class="logo-preview" src="{{ url_for('admin.logo') }}" alt="Current logo"> <label class="inline-check"><input type="checkbox" name="remove_logo" value="1"> remove logo</label></p>{% endif %}
+<label class="drop" data-drop><input type="file" name="logo" accept=".png,.jpg,.jpeg,.webp"><span class="drop-text">PNG or JPG, up to 2 MB – <u>browse</u></span><span class="drop-files"></span></label>
+<h2><span class="step">{{ n0 + 2 }}</span> Department</h2>
+<label class="field"><input type="text" name="department" maxlength="200" value="{{ site.department }}" placeholder="e.g. Department of Artificial Intelligence &amp; Machine Learning"></label>
+<h2><span class="step">{{ n0 + 3 }}</span> Academic year / semester <span class="muted small">(optional)</span></h2>
+<label class="field"><input type="text" name="academic_year" maxlength="100" value="{{ site.academic_year }}" placeholder="e.g. 2025-26, Even semester"></label>
+<h2><span class="step">{{ n0 + 4 }}</span> How long to keep uploaded certificates</h2>
+<p class="small muted">Applies to the uploaded certificate files and official copies. Results, teacher decisions and file fingerprints (to spot re-used certificates) are kept until you delete the batch.</p>
+{% for value, label in choices.items() %}
+<label class="choice"><input type="radio" name="retention" value="{{ value }}" {% if site.retention == value %}checked{% endif %}> <span>{{ label }}</span></label>
+{% endfor %}

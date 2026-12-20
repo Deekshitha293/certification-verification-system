@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block content %}
+<h1>Batches &amp; reports</h1>
+<p class="muted">Open a batch to review it, finalize it and download its reports.{% if site.retention != 'keep' %} Uploaded certificate files are deleted automatically ({{ {'finalize': 'when a batch is finalized', '7': 'after 7 days', '30': 'after 30 days', '90': 'after 90 days'}[site.retention] }}); results stay until you delete the batch.{% endif %}</p>
+{% if jobs %}
+<div class="tablewrap"><table class="results">
+  <thead><tr><th>Created (UTC)</th><th>Batch</th><th>Status</th>{% if g.user.role == 'admin' %}<th>By</th>{% endif %}<th>Total</th><th>Genuine</th><th>Fake</th><th>Needs review</th><th>Teacher-reviewed</th><th></th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr>
+      <td>{{ j.created_at[:16].replace('T', ' ') }}</td>
+      <td>{{ j.title }}{% if j.is_demo %} <span class="demo-tag">DEMO</span>{% endif %}{% if j.class_section %}<div class="sub">{{ j.class_section }}</div>{% endif %}</td>
+      <td><span class="status-tag s-{{ j.display_status|replace(' ', '') }}">{{ j.display_status }}</span></td>
+      {% if g.user.role == 'admin' %}<td>{{ j.owner_name or '—' }}</td>{% endif %}
+      <td>{{ j.total }}</td>
+      <td>{{ j.counts.get(GENUINE, 0) }}</td><td>{{ j.counts.get(FAKE, 0) }}</td><td>{{ j.counts.get(REVIEW, 0) }}</td>
+      <td>{{ j.counts.get('reviewed', 0) }}</td>
+      <td><a href="{{ url_for('main.job_page', job_id=j.id) }}">Open</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p>No batches yet. <a href="{{ url_for('main.new_batch') }}">Create one</a>.</p>
+{% endif %}
+{% endblock %}

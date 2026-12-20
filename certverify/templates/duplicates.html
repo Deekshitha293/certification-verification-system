@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Duplicates{% endblock %}
+{% block content %}
+<h1>Duplicate certificates</h1>
+<p class="muted">The same certificate submitted more than once: same certificate ID, an identical file, or a visually identical page (e.g. a PDF and a JPG of it, or a renamed file).
+  A duplicate alone is never called fake; it is only <strong>Fake</strong> when the issuer's record names a different student.</p>
+<ul class="legend small">
+  <li><strong>Duplicate submission</strong> – the same student submitted it again.</li>
+  <li><strong>Possible shared certificate</strong> – different students submitted the same certificate.</li>
+  <li><strong>Needs review</strong> – a student name is missing, so it is unclear.</li>
+</ul>
+{% for grp in groups %}
+<section class="card dup">
+  <h2>{{ grp.category }} <span class="muted small">– matched by {{ grp.reason }}</span></h2>
+  <p class="small muted">{% if grp.certificate_id %}Certificate ID: <span class="mono">{{ grp.certificate_id }}</span>{% endif %}{% if grp.file_sha256 %} · File SHA-256: <span class="mono">{{ grp.file_sha256[:16] }}…</span>{% endif %}</p>
+  <table class="cmp">
+    <thead><tr><th></th><th>Student</th><th>Source</th><th>Batch</th></tr></thead>
+    <tbody>{% for s in grp.submissions %}
+      <tr><td>{{ 'First submission' if s.first else 'Later submission' }}</td>
+        <td>{% if s.job_id and s.idx is not none %}<a href="{{ url_for('main.item_page', job_id=s.job_id, idx=s.idx) }}">{{ s.student_name or '—' }}</a>{% else %}{{ s.student_name or '—' }}{% endif %}</td>
+        <td>{{ s.source }}</td><td>{{ grp.title if s.batch == 'this batch' else s.batch }}{% if s.at %} ({{ s.at }}){% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+</section>
+{% else %}
+<div class="card"><p>No duplicates found.</p></div>
+{% endfor %}
+{% endblock %}
