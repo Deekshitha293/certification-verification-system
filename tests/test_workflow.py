@@ -1,5 +1,5 @@
 """Phase-4 workflow: wizard/settings, drafts, finalize, retention, duplicates,
-demo data, verification package, backup/restore. Synthetic data only."""
+demo data, reports, backup/restore. Synthetic data only."""
 
 import io
 import json
@@ -10,6 +10,7 @@ import zipfile
 import cv2
 import numpy as np
 import pytest
+from openpyxl import load_workbook
 from werkzeug.security import generate_password_hash
 
 from certverify import backup as B
@@ -96,7 +97,7 @@ def test_logo_must_be_a_real_image_and_settings_are_admin_only(app, admin, staff
 
 # ------------------------------------------------------------------ batch workflow
 
-def test_draft_add_start_finalize_and_package(app, admin):
+def test_draft_add_start_finalize_and_reports(app, admin):
     r = admin.post("/batches/new", data={"title": "6th Sem AIML - Udemy", "class_section": "AIML-A",
                                          "action": "draft",
                                          "links": f"Priya Sharma, https://ude.my/{OWNER_ID}"})
@@ -114,21 +115,20 @@ def test_draft_add_start_finalize_and_package(app, admin):
     j = db.get_job(job)
     assert j["display_status"] == "Needs Review" and j["done"] == 2
 
-    # package only after finalizing
-    assert admin.get(f"/jobs/{job}/package.zip").status_code == 302
+    # before finalizing the reports say they are provisional
+    wb = load_workbook(io.BytesIO(admin.get(f"/jobs/{job}/report.xlsx").data))
+    assert any("PROVISIONAL" in str(c.value) for row in wb["Summary"].iter_rows() for c in row)
     admin.post(f"/jobs/{job}/finalize", data={"accept_pending": "1"})
     assert db.get_job(job)["display_status"] == "Completed"
     # decisions are locked
     admin.post(f"/jobs/{job}/items/0/review", data={"decision": FAKE, "note": "trying to change it"})
     assert db.get_item(job, 0)["review_status"] is None
-    z = zipfile.ZipFile(io.BytesIO(admin.get(f"/jobs/{job}/package.zip?individual=1&originals=1").data))
-    names = z.namelist()
-    for part in ("summary.pdf", "class-summary.pdf", "results.xlsx", "results.csv", "review-and-audit-summary.csv",
-                 "README.txt"):
-        assert any(n.endswith(part) for n in names), part
-    assert sum("/students/" in n for n in names) == 2
-    assert sum("/original-certificates/" in n for n in names) == 1
-    assert admin.get(f"/jobs/{job}/report.class.pdf").data.startswith(b"%PDF")
+    page = admin.get(f"/jobs/{job}").get_data(as_text=True)
+    assert "Excel sheet" in page and "Summary PDF" in page and "package" not in page.lower()
+    wb = load_workbook(io.BytesIO(admin.get(f"/jobs/{job}/report.xlsx").data))
+    assert wb["Students"].max_row == 3  # header + 2 students
+    assert any(str(c.value).startswith("FINAL") for row in wb["Summary"].iter_rows() for c in row)
+    assert admin.get(f"/jobs/{job}/report.pdf").data.startswith(b"%PDF")
     # reopen keeps decisions possible again
     admin.post(f"/jobs/{job}/reopen")
     admin.post(f"/jobs/{job}/items/0/review", data={"decision": GENUINE})
@@ -411,8 +411,9 @@ def test_unicode_names_survive_reports(app, admin):
     admin.post("/check/single", data={"student_name": "Zoë Fernandes Śrī", "link": f"https://ude.my/{OWNER_ID}"})
     run(app)
     job = app.extensions["db"].list_jobs(None)[0]["id"]
-    assert "Zoë Fernandes Śrī".encode() in admin.get(f"/jobs/{job}/report.csv").data
-    assert admin.get(f"/jobs/{job}/report.class.pdf").data.startswith(b"%PDF")
+    wb = load_workbook(io.BytesIO(admin.get(f"/jobs/{job}/report.xlsx").data))
+    assert "Zoë Fernandes Śrī" in [c.value for c in wb["Students"][2]]
+    assert admin.get(f"/jobs/{job}/report.pdf").data.startswith(b"%PDF")
     r = admin.get(f"/jobs/{job}/items/0.pdf")
     assert r.headers["Content-Disposition"].isascii()
 

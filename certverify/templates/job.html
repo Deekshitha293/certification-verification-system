@@ -9,10 +9,8 @@
   </div>
   {% if job.phase != 'draft' %}
   <div class="downloads" aria-label="Download results">
-    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='pdf') }}">⬇ PDF report</a>
-    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='class.pdf') }}">⬇ Class summary</a>
-    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='xlsx') }}">⬇ Excel</a>
-    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='csv') }}">⬇ CSV</a>
+    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='xlsx') }}" title="One row per student: USN, name, course, status, reason">⬇ Excel sheet</a>
+    <a class="btn" data-download href="{{ url_for('main.job_report', job_id=job.id, fmt='pdf') }}" title="Totals and one line per student, with a sign-off line">⬇ Summary PDF</a>
   </div>
   {% endif %}
 </div>
@@ -70,12 +68,7 @@
   <section class="card finalized">
     <h2>✓ Completed</h2>
     <p class="small">Finalized {{ (job.finalized_at or '')[:16].replace('T', ' ') }} UTC. Teacher decisions are locked.{% if job.files_deleted_at %} Uploaded certificate files have been deleted (retention setting); results and decisions are kept.{% endif %}</p>
-    <form method="get" action="{{ url_for('main.job_package', job_id=job.id) }}" class="rowform">
-      <strong>Verification package (ZIP):</strong> summary PDF, class summary, Excel, CSV, review &amp; audit summary
-      <label class="inline-check"><input type="checkbox" name="individual" value="1" checked> individual student PDFs</label>
-      <label class="inline-check"><input type="checkbox" name="originals" value="1"> original certificate files</label>
-      <button class="btn primary" type="submit">⬇ Download package</button>
-    </form>
+    <p class="small">Download the final <strong>Excel sheet</strong> and <strong>Summary PDF</strong> with the buttons at the top of this page.</p>
     <form method="post" action="{{ url_for('main.job_reopen', job_id=job.id) }}" class="inline" data-confirm="Reopen this batch? Decisions stay, but can be changed again.">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button class="btn small" type="submit">Reopen batch</button>
@@ -84,7 +77,7 @@
   {% else %}
   <section class="card" id="finalize-box" {% if job.display_status != 'Needs Review' %}hidden{% endif %}>
     <h2>Finished checking: review, then finalize</h2>
-    <p class="small muted">Open each 'Needs review' result (or use <a href="{{ url_for('main.reviews') }}">Review pending</a>), decide, then finalize. Finalizing locks the decisions and enables the verification package.</p>
+    <p class="small muted">Open each 'Needs review' result (or use <a href="{{ url_for('main.reviews') }}">Review pending</a>), decide, then finalize. Finalizing locks the decisions and marks the Excel sheet and Summary PDF as final.</p>
     <form method="post" action="{{ url_for('main.job_finalize', job_id=job.id) }}" class="rowform">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="inline-check"><input type="checkbox" name="accept_pending" value="1"> finalize even if some results still need review</label>

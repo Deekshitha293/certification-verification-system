@@ -62,10 +62,16 @@ def test_single_link_check_and_reports(app, client):
     assert data["results"][0]["status"] == "GENUINE"
 
     wb = load_workbook(io.BytesIO(client.get(f"/jobs/{job}/report.xlsx").data))
-    header = [c.value for c in wb["Results"][1]]
-    assert wb["Results"].cell(2, header.index("Final status") + 1).value == "Genuine"
+    assert wb.sheetnames == ["Students", "Summary"]
+    header = [c.value for c in wb["Students"][1]]
+    assert header == ["#", "USN / Roll no.", "Student name", "Email", "Platform", "Course", "Certificate ID",
+                      "Status", "Reason", "Decided by", "Verification link"]
+    row = {h: wb["Students"].cell(2, i + 1).value for i, h in enumerate(header)}
+    assert row["Status"] == "Genuine" and row["Student name"] == "Priya Sharma" and row["Decided by"] == "Automatic"
     assert client.get(f"/jobs/{job}/report.pdf").data.startswith(b"%PDF")
-    assert b"Genuine" in client.get(f"/jobs/{job}/report.csv").data
+    # only the Excel sheet and the summary PDF exist
+    for gone in ("report.csv", "report.class.pdf", "package.zip"):
+        assert client.get(f"/jobs/{job}/{gone}").status_code == 404
     assert client.get(f"/jobs/{job}/items/0").status_code == 200
     assert client.get(f"/jobs/{job}/items/0.pdf").data.startswith(b"%PDF")
 
@@ -100,7 +106,9 @@ def test_teacher_review_overrides_and_is_reported(app, client):
     client.post(f"/jobs/{job}/items/0/review", data={"decision": "FAKE", "note": "Portal is not an issuer"})
     item = client.get(f"/api/jobs/{job}").get_json()["results"][0]
     assert item["status"] == "FAKE" and item["auto_status"] == "REVIEW" and item["reviewed_by"] == "Staff Teacher"
-    assert "Portal is not an issuer" in client.get(f"/jobs/{job}/report.csv").data.decode("utf-8-sig")
+    wb = load_workbook(io.BytesIO(client.get(f"/jobs/{job}/report.xlsx").data))
+    cells = [c.value for c in wb["Students"][2]]
+    assert "Fake" in cells and "Portal is not an issuer" in cells and "Teacher (Staff Teacher)" in cells
 
 
 def test_override_of_automatic_verdict_needs_reason(app, client):
@@ -164,10 +172,21 @@ def test_csv_formula_injection_is_neutralised(app, client):
     job = job_id_from(client.post("/check/sheet", data={"sheet": (io.BytesIO(csv), "r.csv")},
                                   content_type="multipart/form-data"))
     run_jobs(app)
-    assert "'=HYPERLINK" in client.get(f"/jobs/{job}/report.csv").data.decode("utf-8-sig")
+    wb = load_workbook(io.BytesIO(client.get(f"/jobs/{job}/report.xlsx").data))
+    assert "'=HYPERLINK(\"x\")" in [c.value for c in wb["Students"][2]]
 
 
 def test_csrf_enforced(tmp_path):
     app = create_app({"TESTING": True, "DATA_DIR": str(tmp_path), "SECRET_KEY": "t"}, start_worker=False)
     r = app.test_client().post("/login", data={"email": "a@b.c", "password": "x"})
     assert r.status_code == 302 and "/login" not in r.headers["Location"]
+
+
+def test_pdf_reason_is_cut_at_a_word_boundary():
+    from certverify.reports import _shorten
+
+    text = "Ask the student to upload the certificate itself: the PDF downloaded from the course " * 4
+    short = _shorten(text, 100)
+    assert len(short) <= 101 and short.endswith("…") and not short[:-1].endswith(" ")
+    assert text.startswith(short[:-1])
+    assert _shorten("short text") == "short text"

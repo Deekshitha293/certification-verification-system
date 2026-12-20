@@ -69,7 +69,7 @@ normal Windows laptop, with no cloud and no cost.
     Fake automatically.
 * **Teacher workflow:** batch states Draft → Processing → Needs Review → Completed, a
   side-by-side review screen with keyboard shortcuts, finalize-to-lock, duplicate detection across
-  batches, Excel/PDF/CSV reports, and a ZIP verification package.
+  batches, and two downloads: an Excel sheet and a summary PDF.
 * **Operations:** one-click Windows setup, a first-run wizard, demo mode, retention policy, and
   validated backup/restore.
 * **Quality:** 116 automated tests plus a real browser walkthrough.
@@ -125,7 +125,7 @@ What Phase 4 added:
 * the review screen with keyboard shortcuts
 * the NPTEL verifier, and the Coursera "unvalidated" policy
 * duplicate categories with visual matching
-* the retention setting, validated backup/restore, verification package ZIP and class summary PDF
+* the retention setting, validated backup/restore, Excel sheet and summary PDF downloads
 * the README split into For Teachers / For Developers
 * tests expanded to 116
 
@@ -197,7 +197,7 @@ What Phase 4 added:
                  │    ▼                                                                            │
                  │  finalize_batch()  duplicates (same ID / same file / visually identical)        │
                  │    ▼                                                                            │
-                 │  results JSON in items table ─► review UI ─► reports.py (Excel/PDF/CSV/ZIP)     │
+                 │  results JSON in items table ─► review UI ─► reports.py (Excel + PDF)           │
                  └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -220,7 +220,7 @@ What Phase 4 added:
 | `platforms/coursera.py` | Coursera verify page parsing (meta tags). |
 | `names.py` | Name comparison tolerant of initials, order and OCR noise. |
 | `batch.py` | Parses Forms sheets (auto-detects columns); collects files from multi-upload or ZIP (zip-bomb limits). |
-| `reports.py` | Excel (openpyxl), PDF (reportlab), CSV, class summary PDF, per-student PDF, previews. |
+| `reports.py` | Excel sheet (openpyxl), summary PDF and per-student PDF (reportlab), previews. |
 | `auth.py` | Accounts, sessions, setup token, lockout, IP throttling, staff admin, audit log. |
 | `admin.py` | Wizard, settings, logo, backup/restore pages, demo load/delete. |
 | `backup.py` | Builds and validates backup ZIPs; restores safely. |
@@ -358,8 +358,8 @@ Each becomes a `Submission` (`models.py`) with these fields: `student_name`, `st
 3. **Finalize** sets `phase = finalized`, `finalized_at` and `finalized_by`. If items are still
    pending, it asks for an explicit "finalize anyway" checkbox. Reviews and rechecks are then
    locked until **Reopen**.
-4. Downloads: Excel, PDF report, class summary PDF, CSV, per-student PDF. For finalized batches
-   there is also a verification package ZIP.
+4. Downloads: one Excel sheet and one summary PDF per batch (PROVISIONAL until finalized,
+   then FINAL), plus a per-student PDF on each student's page.
 5. Retention later deletes the certificate files but **keeps** results, hashes and decisions.
 
 ### 7.6 A single check (`/single`)
@@ -728,20 +728,18 @@ network is needed. Each row has a known expected result:
 ---
 
 ## 14. Reports and the verification package
-* **Excel** (openpyxl):
-  * colour-coded statuses, autofilter, frozen header, summary sheet
-  * columns: automatic result, teacher decision, final status, reasons, links
-  * institution header and logo
-* **PDF report** (reportlab): the institution header (logo, institution, department, class), then
-  the table and a summary. Demo batches are clearly marked.
-* **Class summary PDF**: one page with counts and a **signature line** for the teacher or HoD.
-* **CSV**: plain export.
-* **Per-student PDF**: one certificate's verdict and evidence.
-* **Verification package ZIP** (finalized batches only):
-  * all reports
-  * optionally per-student PDFs and original files
-  * `review-and-audit-summary.csv` (who decided what, and when)
-  * `README.txt`
+**Current version (simplified after teacher feedback):** a batch has exactly **two downloads**.
+* **Excel sheet** (openpyxl):
+  * tab *Students*: one row per student, sorted by USN: USN, name, email, platform, course,
+    certificate ID, colour-coded **Status**, reason, decided by (Automatic or the teacher), link
+  * tab *Summary*: institution, batch, totals, what each status means, and **PROVISIONAL** or **FINAL**
+  * autofilter, frozen header, formula-injection protection on student text
+* **Summary PDF** (reportlab): BNMIT header and logo, totals boxes, one line per student, a legend
+  and a *Verified by / Signature / Date* line.
+* **Per-student PDF** stays on each student's page: every check made, for disputes.
+* *Removed:* the CSV, the wide landscape PDF and the ZIP "verification package". Teachers said there
+  were too many files; the two files above carry what they actually use.
+  (Interview point: I removed features based on user feedback, not only added them.)
 * Unicode names survive all formats (tested).
 
 ---

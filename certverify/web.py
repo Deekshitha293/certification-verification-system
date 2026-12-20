@@ -8,7 +8,6 @@ import io
 import json
 import os
 import re
-import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -530,82 +529,20 @@ def _checked_results(job_id: str) -> list[dict]:
 
 @bp.route("/jobs/<job_id>/report.<fmt>")
 def job_report(job_id: str, fmt: str) -> Any:
+    """The two class downloads: one Excel sheet and one summary PDF."""
     job = job_or_404(job_id)
+    if fmt not in ("xlsx", "pdf"):
+        abort(404)
     results = _checked_results(job_id)
+    name = _safe_name(job.get("class_section") or job["title"], "batch")
     stamp = job["created_at"][:10]
-    site, logo = _site(), _logo()
     audit("report_downloaded", f"{job_id} {fmt}")
     if fmt == "xlsx":
-        return _download(reports.to_xlsx(results, job, site),
+        return _download(reports.to_xlsx(results, job, _site()),
                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                         f"certificate-verification-{stamp}.xlsx")
-    if fmt == "csv":
-        return _download(reports.to_csv(results), "text/csv", f"certificate-verification-{stamp}.csv")
-    if fmt == "pdf":
-        return _download(reports.to_pdf(results, job, site, logo), "application/pdf",
-                         f"certificate-verification-{stamp}.pdf")
-    if fmt == "class.pdf":
-        return _download(reports.class_summary_pdf(results, job, site, logo), "application/pdf",
-                         f"class-summary-{_safe_name(job.get('class_section') or job['title'], 'batch')}.pdf")
-    abort(404)
-
-
-def _review_summary_csv(job_id: str, results: list[dict]) -> bytes:
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(["#", "Student", "Automatic result", "Teacher decision", "Teacher note", "Reviewed by", "Reviewed at"])
-    for r in results:
-        w.writerow([r["index"] + 1, reports._safe_cell(r["student_name"] or r["source"]),
-                    STATUS_LABELS.get(r["auto_status"], ""),
-                    STATUS_LABELS.get(r["review_status"], "") if r["review_status"] else "",
-                    reports._safe_cell(r["review_note"]), r["reviewed_by"], r["reviewed_at"]])
-    w.writerow([])
-    w.writerow(["Activity log for this batch"])
-    w.writerow(["When (UTC)", "Who", "Action", "Detail"])
-    for a in reversed(db().list_audit(limit=5000)):
-        if job_id in a["detail"]:
-            w.writerow([a["at"], a["user_email"], a["action"], reports._safe_cell(a["detail"])])
-    return buf.getvalue().encode("utf-8-sig")
-
-
-@bp.route("/jobs/<job_id>/package.zip")
-def job_package(job_id: str) -> Any:
-    """Verification package: everything an evaluator needs, in one ZIP."""
-    job = job_or_404(job_id)
-    if job["phase"] != FINALIZED:
-        flash("Finalize the batch first; the package is the final record.", "error")
-        return redirect(url_for("main.job_page", job_id=job_id))
-    results = _checked_results(job_id)
-    site, logo = _site(), _logo()
-    individual = bool(request.args.get("individual"))
-    originals = bool(request.args.get("originals"))
-    base = _safe_name(job["title"], "batch")
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"{base}/summary.pdf", reports.to_pdf(results, job, site, logo))
-        zf.writestr(f"{base}/class-summary.pdf", reports.class_summary_pdf(results, job, site, logo))
-        zf.writestr(f"{base}/results.xlsx", reports.to_xlsx(results, job, site))
-        zf.writestr(f"{base}/results.csv", reports.to_csv(results))
-        zf.writestr(f"{base}/review-and-audit-summary.csv", _review_summary_csv(job_id, results))
-        readme = [f"Verification package: {job['title']}", f"Created: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-                  f"Finalized: {(job.get('finalized_at') or '')[:16].replace('T', ' ')} UTC"]
-        if job.get("is_demo"):
-            readme.insert(0, "DEMO DATA - synthetic examples, not real students or certificates.")
-        zf.writestr(f"{base}/README.txt", "\r\n".join(readme) + "\r\n")
-        for r in results:
-            who = _safe_name(r["student_name"] or r["source"], f"item-{r['index'] + 1}")
-            if individual:
-                zf.writestr(f"{base}/students/{r['index'] + 1:03d}-{who}.pdf", reports.item_pdf(r, job, site, logo))
-            if originals and r["has_file"]:
-                row = db().get_item(job_id, r["index"])
-                try:
-                    data = current_app.extensions["storage"].get(row["file_key"])
-                except StorageError:
-                    continue
-                ext = os.path.splitext(row["file_name"].lower())[1][:6] or ".bin"
-                zf.writestr(f"{base}/original-certificates/{r['index'] + 1:03d}-{who}{ext}", data)
-    audit("package_downloaded", f"{job_id} individual={individual} originals={originals}")
-    return _download(buf.getvalue(), "application/zip", f"verification-package-{base}.zip")
+                         f"certificates-{name}-{stamp}.xlsx")
+    return _download(reports.class_summary_pdf(results, job, _site(), _logo()), "application/pdf",
+                     f"certificate-summary-{name}-{stamp}.pdf")
 
 
 def _neighbours(job_id: str, idx: int) -> dict[str, int | None]:

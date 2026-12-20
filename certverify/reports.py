@@ -1,8 +1,7 @@
-"""Downloadable reports: Excel, CSV, PDF summary and per-certificate PDF."""
+"""Downloadable reports: one Excel sheet, one class summary PDF, and a per-student PDF."""
 
 from __future__ import annotations
 
-import csv
 import io
 from datetime import datetime
 from typing import Any
@@ -10,35 +9,60 @@ from xml.sax.saxutils import escape
 
 from .models import FAKE, GENUINE, REVIEW, STATUS_LABELS
 
+
+def _course(r: dict[str, Any]) -> str:
+    return (r.get("official") or {}).get("course", "") or (r.get("on_certificate") or {}).get("course", "")
+
+
+def _decided_by(r: dict[str, Any]) -> str:
+    if r.get("review_status"):
+        return f"Teacher ({r['reviewed_by']})" if r.get("reviewed_by") else "Teacher"
+    return "Automatic"
+
+
+def _reason(r: dict[str, Any]) -> str:
+    return r.get("review_note") or r.get("summary") or ""
+
+
+def _shorten(text: str, limit: int = 240) -> str:
+    """Cut long text at a word boundary for the PDF table (the Excel sheet keeps it whole)."""
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:(") + "…"
+
+
+# What the teacher needs per student, in reading order. Technical detail stays in the app
+# (and in the per-student PDF), not in the class spreadsheet.
 COLUMNS = [
-    ("#", lambda r: r["index"] + 1),
-    ("Source", lambda r: r["source"]),
-    ("Student name", lambda r: r["student_name"]),
-    ("Roll number", lambda r: r["roll_number"]),
+    ("#", None),
+    ("USN / Roll no.", lambda r: r["roll_number"]),
+    ("Student name", lambda r: r["student_name"] or r["source"]),
     ("Email", lambda r: r["student_email"]),
-    ("Final status", lambda r: STATUS_LABELS.get(r["status"], r["status"] or "")),
-    ("Reason", lambda r: r["summary"]),
-    ("Automatic result", lambda r: STATUS_LABELS.get(r["auto_status"], r["auto_status"] or "")),
-    ("Teacher decision", lambda r: STATUS_LABELS.get(r["review_status"], "") if r.get("review_status") else ""),
-    ("Teacher note", lambda r: r.get("review_note", "")),
-    ("Reviewed by", lambda r: r.get("reviewed_by", "")),
     ("Platform", lambda r: r["platform"]),
+    ("Course", _course),
     ("Certificate ID", lambda r: r["certificate_id"]),
-    ("Issued to (official record)", lambda r: (r.get("official") or {}).get("name", "")),
-    ("Course (official record)", lambda r: (r.get("official") or {}).get("course", "")),
-    ("Completion date", lambda r: (r.get("official") or {}).get("date", "")),
+    ("Status", lambda r: STATUS_LABELS.get(r["status"], r["status"] or "")),
+    ("Reason", _reason),
+    ("Decided by", _decided_by),
     ("Verification link", lambda r: r["verification_url"] or r["input_link"]),
-    ("Submitted link", lambda r: r["input_link"]),
-    ("File", lambda r: r["file_name"]),
-    ("All checks", lambda r: "\n".join(f"[{f['level'].upper()}] {f['message']}" for f in r["findings"])),
 ]
 
 COLORS = {GENUINE: "C6EFCE", FAKE: "FFC7CE", REVIEW: "FFEB9C"}
 TEXT_COLORS = {GENUINE: "006100", FAKE: "9C0006", REVIEW: "7F6000"}
+STATUS_MEANING = {
+    GENUINE: "Confirmed against the issuer's official record.",
+    FAKE: "Clear evidence of forgery (e.g. the official record does not exist or belongs to someone else).",
+    REVIEW: "Could not be confirmed automatically; the teacher must check before deciding.",
+}
+
+
+def sorted_results(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Same order in the Excel sheet and the PDF: by USN, then name."""
+    return sorted(results, key=lambda r: ((r.get("roll_number") or "~").lower(), (r["student_name"] or "").lower()))
 
 
 def _rows(results: list[dict[str, Any]]) -> list[list[Any]]:
-    return [[fn(r) for _, fn in COLUMNS] for r in results]
+    return [[i] + [fn(r) for _, fn in COLUMNS[1:]] for i, r in enumerate(sorted_results(results), 1)]
 
 
 def _counts(results: list[dict[str, Any]]) -> dict[str, int]:
@@ -48,13 +72,10 @@ def _counts(results: list[dict[str, Any]]) -> dict[str, int]:
     return counts
 
 
-def to_csv(results: list[dict[str, Any]]) -> bytes:
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow([c for c, _ in COLUMNS])
-    for row in _rows(results):
-        writer.writerow([_safe_cell(v) for v in row])
-    return buf.getvalue().encode("utf-8-sig")  # BOM so Excel opens it as UTF-8
+def report_state(job: dict[str, Any]) -> str:
+    if job.get("phase") == "finalized":
+        return f"FINAL (finalized {(job.get('finalized_at') or '')[:10]})"
+    return "PROVISIONAL: batch not finalized yet, decisions may still change"
 
 
 def _safe_cell(value: Any) -> Any:
@@ -79,21 +100,23 @@ def institution_lines(site: dict | None, job: dict[str, Any] | None = None) -> l
 
 
 def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any], site: dict | None = None) -> bytes:
+    """One workbook: 'Students' (one row per student) and 'Summary' (totals)."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
     ws = wb.active
-    ws.title = "Results"
-    ws.append([c for c, _ in COLUMNS])
+    ws.title = "Students"
+    names = [c for c, _ in COLUMNS]
+    ws.append(names)
     for cell in ws[1]:
         cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="1F3A5F")
+        cell.fill = PatternFill("solid", fgColor="243143")
         cell.alignment = Alignment(vertical="center", wrap_text=True)
-    status_col = [c for c, _ in COLUMNS].index("Final status") + 1
-    link_col = [c for c, _ in COLUMNS].index("Verification link") + 1
-    for r, row in zip(results, _rows(results), strict=True):
+    status_col = names.index("Status") + 1
+    link_col = names.index("Verification link") + 1
+    for r, row in zip(sorted_results(results), _rows(results), strict=True):
         ws.append([_safe_cell(v) for v in row])
         line = ws.max_row
         status_cell = ws.cell(line, status_col)
@@ -105,35 +128,36 @@ def to_xlsx(results: list[dict[str, Any]], job: dict[str, Any], site: dict | Non
             link.font = Font(color="0563C1", underline="single")
         for cell in ws[line]:
             cell.alignment = Alignment(vertical="top", wrap_text=True)
-    widths = [5, 22, 24, 14, 26, 13, 60, 14, 14, 30, 18, 14, 42, 24, 40, 16, 45, 45, 28, 90]
+    widths = [5, 16, 24, 28, 12, 32, 22, 14, 60, 20, 42]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
-    ws.freeze_panes = "C2"
+    ws.freeze_panes = "D2"
     ws.auto_filter.ref = ws.dimensions
 
     summary = wb.create_sheet("Summary")
     counts = _counts(results)
-    summary.append(["Certificate verification report"])
+    summary.append(["Certificate verification summary"])
     summary["A1"].font = Font(bold=True, size=14)
     for line in institution_lines(site, job):
         summary.append([line])
     if job.get("is_demo"):
         summary.append(["DEMO DATA - synthetic examples, not real students"])
-    summary.append(["Batch", job.get("title", "")])
-    summary.append(["Checked on (UTC)", job.get("created_at", "")])
     summary.append([])
-    summary.append(["Total", len(results)])
+    summary.append(["Batch", job.get("title", "")])
+    summary.append(["Checked on (UTC)", (job.get("created_at") or "")[:16].replace("T", " ")])
+    summary.append(["Report status", report_state(job)])
+    summary.append([])
+    summary.append(["Total students", len(results)])
     for status in (GENUINE, FAKE, REVIEW):
-        summary.append([STATUS_LABELS[status], counts.get(status, 0)])
+        summary.append([STATUS_LABELS[status], counts.get(status, 0), STATUS_MEANING[status]])
         summary.cell(summary.max_row, 1).fill = PatternFill("solid", fgColor=COLORS[status])
     summary.append(["Decided by a teacher", sum(1 for r in results if r.get("review_status"))])
-    if job.get("notes"):
-        summary.append([])
-        summary.append(["Notes"])
-        for note in job["notes"]:
-            summary.append([note])
-    summary.column_dimensions["A"].width = 30
-    summary.column_dimensions["B"].width = 50
+    for row in summary.iter_rows(min_row=2):
+        if row[0].value in ("Batch", "Checked on (UTC)", "Report status", "Total students"):
+            row[0].font = Font(bold=True)
+    summary.column_dimensions["A"].width = 24
+    summary.column_dimensions["B"].width = 44
+    summary.column_dimensions["C"].width = 80
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -199,65 +223,6 @@ def _header(st: dict, title: str, job: dict[str, Any], site: dict | None, logo: 
     return out
 
 
-def to_pdf(results: list[dict[str, Any]], job: dict[str, Any], site: dict | None = None,
-           logo: bytes | None = None) -> bytes:
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Spacer, Table, TableStyle
-
-    st = _pdf_styles()
-    buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
-                            topMargin=12 * mm, bottomMargin=12 * mm, title="Certificate verification report")
-    counts = _counts(results)
-    story: list[Any] = [
-        *_header(st, "Certificate verification report", job, site, logo, 273),
-        _p(f"{job.get('title', '')} · checked {job.get('created_at', '')[:16].replace('T', ' ')} UTC", st["muted"]),
-        Spacer(1, 6),
-    ]
-    summary = Table([["Total", "Genuine", "Fake", "Needs review"],
-                     [len(results), counts[GENUINE], counts[FAKE], counts[REVIEW]]],
-                    colWidths=[35 * mm] * 4)
-    summary.setStyle(TableStyle([
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("FONTSIZE", (0, 1), (-1, 1), 14), ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("BACKGROUND", (1, 1), (1, 1), _status_color(GENUINE)),
-        ("BACKGROUND", (2, 1), (2, 1), _status_color(FAKE)),
-        ("BACKGROUND", (3, 1), (3, 1), _status_color(REVIEW)),
-    ]))
-    story += [summary, Spacer(1, 10)]
-
-    header = ["#", "Student", "Source", "Final status", "Reason", "Platform / ID", "Issued to"]
-    data = [header]
-    for r in results:
-        official = r.get("official") or {}
-        data.append([
-            r["index"] + 1,
-            _p(r["student_name"] + (f"\n{r['roll_number']}" if r["roll_number"] else ""), st["small"]),
-            _p(r["source"], st["small"]),
-            _p(STATUS_LABELS.get(r["status"], r["status"]) + (" (teacher)" if r.get("review_status") else ""),
-               st["small"]),
-            _p(r["summary"] + (f"\nTeacher: {r['review_note']}" if r.get("review_note") else ""), st["small"]),
-            _p(f"{r['platform']}\n{r['certificate_id']}", st["small"]),
-            _p(official.get("name", ""), st["small"]),
-        ])
-    table = Table(data, colWidths=[9 * mm, 38 * mm, 34 * mm, 22 * mm, 95 * mm, 46 * mm, 30 * mm], repeatRows=1)
-    style = [
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, 0), 8),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F3A5F")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#BBBBBB")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"), ("FONTSIZE", (0, 1), (0, -1), 7.5),
-    ]
-    for i, r in enumerate(results, 1):
-        style.append(("BACKGROUND", (3, i), (3, i), _status_color(r["status"])))
-    table.setStyle(TableStyle(style))
-    story.append(table)
-    doc.build(story)
-    return buf.getvalue()
-
-
 def item_pdf(r: dict[str, Any], job: dict[str, Any], site: dict | None = None, logo: bytes | None = None) -> bytes:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
@@ -308,42 +273,58 @@ def item_pdf(r: dict[str, Any], job: dict[str, Any], site: dict | None = None, l
 
 def class_summary_pdf(results: list[dict[str, Any]], job: dict[str, Any], site: dict | None = None,
                       logo: bytes | None = None) -> bytes:
-    """One printable page per class: who submitted what and the final decision."""
+    """The one summary PDF: totals, one row per student and a sign-off line."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     st = _pdf_styles()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm,
-                            topMargin=14 * mm, bottomMargin=14 * mm, title="Class certificate summary")
+                            topMargin=14 * mm, bottomMargin=14 * mm, title="Certificate verification summary")
     counts = _counts(results)
-    rows = sorted(results, key=lambda r: ((r.get("roll_number") or "~").lower(), (r["student_name"] or "").lower()))
-    data = [["#", "Roll no.", "Student", "Platform / course", "Result", "Note"]]
+    rows = sorted_results(results)
+
+    totals = Table([["Total", "Genuine", "Fake", "Needs review"],
+                    [len(results), counts[GENUINE], counts[FAKE], counts[REVIEW]]],
+                   colWidths=[45.5 * mm] * 4)
+    totals.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, 0), 8.5),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 1), (-1, 1), 15), ("TOPPADDING", (0, 1), (-1, 1), 4), ("BOTTOMPADDING", (0, 1), (-1, 1), 8),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#999999")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8ECF2")),
+        ("BACKGROUND", (1, 1), (1, 1), _status_color(GENUINE)),
+        ("BACKGROUND", (2, 1), (2, 1), _status_color(FAKE)),
+        ("BACKGROUND", (3, 1), (3, 1), _status_color(REVIEW)),
+    ]))
+
+    data = [["#", "USN / Roll no.", "Student", "Platform / course", "Result", "Reason"]]
     for i, r in enumerate(rows, 1):
-        official = r.get("official") or {}
-        course = official.get("course", "") or (r.get("on_certificate") or {}).get("course", "")
-        note = r.get("review_note") or r["summary"]
+        result = STATUS_LABELS.get(r["status"], r["status"] or "") + (" (teacher)" if r.get("review_status") else "")
         data.append([i, _p(r.get("roll_number", ""), st["small"]), _p(r["student_name"] or r["source"], st["small"]),
-                     _p(f"{r['platform']}\n{course}".strip(), st["small"]),
-                     _p(STATUS_LABELS.get(r["status"], r["status"] or "")
-                        + (" (teacher)" if r.get("review_status") else ""), st["small"]),
-                     _p(note[:220], st["small"])])
-    table = Table(data, colWidths=[8 * mm, 28 * mm, 38 * mm, 40 * mm, 22 * mm, 46 * mm], repeatRows=1)
+                     _p(f"{r['platform']}\n{_course(r)}".strip(), st["small"]), _p(result, st["small"]),
+                     _p(_shorten(_reason(r)), st["small"])])
+    table = Table(data, colWidths=[8 * mm, 26 * mm, 36 * mm, 40 * mm, 22 * mm, 50 * mm], repeatRows=1)
     style = [("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 8),
-             ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#999999")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8ECF2"))]
+             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243143")),
+             ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#999999")), ("VALIGN", (0, 0), (-1, -1), "TOP")]
     for i, r in enumerate(rows, 1):
         style.append(("BACKGROUND", (4, i), (4, i), _status_color(r["status"])))
     table.setStyle(TableStyle(style))
-    finalized = job.get("finalized_at") or ""
+
+    legend = " ".join(f"<b>{STATUS_LABELS[s]}:</b> {escape(STATUS_MEANING[s])}" for s in (GENUINE, FAKE, REVIEW))
     story: list[Any] = [
-        *_header(st, "Class certificate summary", job, site, logo, 182),
-        _p(f"Batch: {job.get('title', '')}", st["body"]),
-        _p(f"Total {len(results)} · Genuine {counts[GENUINE]} · Fake {counts[FAKE]} · "
-           f"Needs review {counts[REVIEW]}" + (f" · Finalized {finalized[:10]}" if finalized else ""), st["body"]),
-        Spacer(1, 6), table, Spacer(1, 18),
+        *_header(st, "Certificate verification summary", job, site, logo, 182),
+        _p(f"Batch: {job.get('title', '')} · checked {(job.get('created_at') or '')[:16].replace('T', ' ')} UTC",
+           st["body"]),
+        _p(f"Report status: {report_state(job)}", st["body"]),
+        Spacer(1, 6), totals, Spacer(1, 8), table, Spacer(1, 8),
+        Paragraph(legend + " \"(teacher)\" means a teacher made the final decision.", st["muted"]),
+        Spacer(1, 22),
         _p("Verified by: ______________________________     Signature: ____________________     "
            "Date: ______________", st["body"]),
     ]

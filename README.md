@@ -57,6 +57,17 @@ open with their own accounts. Admins create those accounts under *Admin → Staf
 Use this only on a trusted college network, never on public Wi-Fi. The app is never reachable
 from the internet. If Windows asks about the firewall, allow **private networks** only.
 
+**Running it for the whole department (production at BNMIT).** Use one college PC as the
+server; nothing is put on the internet and it costs ₹0.
+
+1. Pick a PC that stays on during college hours and has Python and Tesseract installed (steps above).
+2. Ask the college IT team to give it a **fixed IP address** (a "DHCP reservation"), so the link
+   never changes, for example `http://192.168.1.25:8000`.
+3. Start it with `start_lan.bat`. To start it automatically: *Task Scheduler → Create Basic Task →
+   When I log on → Start a program →* `start_lan.bat`.
+4. Share that link with the staff you created accounts for. Only they can log in.
+5. Take a backup every week (*Admin → Backup & restore*) and keep it on another drive.
+
 ## 3. Check certificates
 
 **New batch** (from the dashboard):
@@ -144,21 +155,19 @@ accident. **Reopen** unlocks the batch if you need to.
 
 ## 5. Download
 
-On a batch page:
+On a batch page there are exactly two downloads:
 
-* **Excel**: colour-coded, filterable, with a summary sheet
-* **PDF report**
-* **Class summary PDF**: one page with a signature line
-* **CSV**
-* **PDF per student**
-* After finalizing, a **Verification package (ZIP)** with:
-  * all reports
-  * per-student PDFs
-  * a review and audit summary
-  * optionally, the original files
+* **Excel sheet**: one row per student, sorted by USN: USN, name, email, platform, course,
+  certificate ID, **Status** (colour-coded Genuine / Fake / Needs review), reason, who decided
+  (Automatic or the teacher) and the verification link. A second tab, **Summary**, has the totals.
+* **Summary PDF**: one A4 page (more for big classes) with the BNMIT header, the totals, one line
+  per student and a *Verified by / Signature / Date* line for the HOD.
 
-Reports show your institution name and logo. They include the automatic result, the teacher's
-decision and the final status.
+Until the batch is finalized both files say **PROVISIONAL**; after finalizing they say **FINAL**.
+If a student disputes a result, open that student and use **PDF for this student**: it lists
+every check that was made.
+
+Reports show your institution name and logo. A teacher's decision always replaces the automatic result.
 
 ## 6. Your data, backups and deleting data
 
@@ -262,7 +271,7 @@ certverify/
   platforms/        issuer lookups: udemy.py, coursera.py, nptel.py
   names.py          name matching tolerant of initials, order and OCR noise
   batch.py          Google/Microsoft Forms sheets, ZIP/multi-file uploads
-  reports.py        Excel / CSV / PDF / class summary reports, previews
+  reports.py        Excel sheet, summary PDF, per-student PDF, previews
 ```
 
 **Decision rules**
