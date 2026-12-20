@@ -88,6 +88,7 @@ def build_config(overrides: dict | None = None) -> dict:
         # Processing
         "EMBEDDED_WORKER": _bool("EMBEDDED_WORKER", True),
         "WORKER_THREADS": _int("WORKER_THREADS", 4),
+        "DB_POOL_SIZE": _int("DB_POOL_SIZE", 10),
         "HTTP_TIMEOUT": _int("HTTP_TIMEOUT", 15),
         "ENABLE_ONLINE_CHECKS": _bool("ENABLE_ONLINE_CHECKS", True),
         # Demo data (synthetic examples). Off in production; tests switch it on.

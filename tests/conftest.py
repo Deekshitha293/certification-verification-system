@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import secrets
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -16,6 +18,65 @@ OWNER = "Priya Sharma"
 COURSE = "Python for Data Science"
 
 needs_ocr = pytest.mark.skipif(not tesseract_available(), reason="tesseract is not installed")
+
+# Run the suite against PostgreSQL by pointing TEST_DATABASE_URL at a server's maintenance
+# database, e.g. postgresql+psycopg://postgres@127.0.0.1:5433/postgres. Every test then gets
+# its own fresh, empty database (dropped afterwards). Without it, tests use SQLite files.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "")
+ON_POSTGRES = TEST_DATABASE_URL.startswith("postgresql")
+
+
+class _Databases:
+    """Creates throw-away databases for one test (SQLite file or PostgreSQL database)."""
+
+    def __init__(self, tmp_path) -> None:  # noqa: ANN001
+        self.tmp_path = tmp_path
+        self.created: list[str] = []
+
+    def new(self, name: str = "t") -> str:
+        if not ON_POSTGRES:
+            return f"sqlite:///{self.tmp_path / (name + '.db')}"
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.engine import make_url
+
+        db_name = f"cvtest_{secrets.token_hex(6)}"
+        admin = create_engine(TEST_DATABASE_URL, isolation_level="AUTOCOMMIT")
+        with admin.connect() as c:
+            c.execute(text(f'CREATE DATABASE "{db_name}" TEMPLATE template0 ENCODING \'UTF8\''))
+        admin.dispose()
+        self.created.append(db_name)
+        return make_url(TEST_DATABASE_URL).set(database=db_name).render_as_string(hide_password=False)
+
+    def drop_all(self) -> None:
+        if not self.created:
+            return
+        from sqlalchemy import create_engine, text
+
+        admin = create_engine(TEST_DATABASE_URL, isolation_level="AUTOCOMMIT")
+        with admin.connect() as c:
+            for db_name in self.created:
+                c.execute(text(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+@pytest.fixture
+def databases(tmp_path):
+    dbs = _Databases(tmp_path)
+    yield dbs
+    dbs.drop_all()
+
+
+@pytest.fixture(autouse=True)
+def database_url(databases, monkeypatch, request) -> str:
+    """The app's DATABASE_URL for this test (create_app reads it from the environment)."""
+    if request.node.get_closest_marker("sqlite_only") and ON_POSTGRES:
+        pytest.skip("SQLite-specific test")
+    url = databases.new("certverify") if ON_POSTGRES else ""
+    if url:
+        monkeypatch.setenv("DATABASE_URL", url)
+    else:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+    return url
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont:

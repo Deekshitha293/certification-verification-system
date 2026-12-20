@@ -22,8 +22,8 @@ def test_storage_rejects_path_traversal(tmp_path):
 
 
 @pytest.fixture
-def service(tmp_path, official_fetcher):
-    db = Database(f"sqlite:///{tmp_path / 't.db'}")
+def service(tmp_path, official_fetcher, databases):
+    db = Database(databases.new("t"))
     return JobService(db, LocalStorage(str(tmp_path / "files")), official_fetcher, worker_threads=2)
 
 
@@ -32,15 +32,15 @@ def test_queue_survives_restart(tmp_path, service, official_fetcher):
                                                          link=f"https://ude.my/{OWNER_ID}")], [])
     # simulate a crash: a worker claimed the job, then the process died
     assert service.db.claim_job("dead-worker", lease_seconds=-1) == job
-    restarted = JobService(Database(f"sqlite:///{tmp_path / 't.db'}"), service.storage, official_fetcher)
+    restarted = JobService(Database(service.db.url), service.storage, official_fetcher)
     drain(restarted)  # expired lease -> picked up again
     item = restarted.db.all_items(job)[0]
     assert item["state"] == "checked" and item["auto_status"] == "GENUINE"
     assert restarted.db.get_job(job)["status"] == "done"
 
 
-def test_files_can_be_deleted_after_checking(tmp_path, official_fetcher):
-    db = Database(f"sqlite:///{tmp_path / 't.db'}")
+def test_files_can_be_deleted_after_checking(tmp_path, official_fetcher, databases):
+    db = Database(databases.new("t"))
     service = JobService(db, LocalStorage(str(tmp_path / "files")), official_fetcher, keep_files=False)
     job = service.submit(None, "files", "t", [Submission("c.jpg", file_name="c.jpg",
                                                          file_bytes=udemy_certificate())], [])

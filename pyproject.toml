@@ -6,7 +6,10 @@ requires-python = ">=3.12"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["online: needs internet access to the issuers (deselect with -m 'not online')"]
+markers = [
+    "online: needs internet access to the issuers (deselect with -m 'not online')",
+    "sqlite_only: tests the built-in SQLite database itself (skipped on PostgreSQL)",
+]
 
 [tool.ruff]
 line-length = 120

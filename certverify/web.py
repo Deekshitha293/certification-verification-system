@@ -444,11 +444,9 @@ def job_recheck(job_id: str) -> Any:
         return redirect(url_for("main.job_page", job_id=job_id))
     # Teacher decisions are never touched: only automatic 'Needs review' results without a decision.
     targets = [r for r in db().all_items(job_id) if r["auto_status"] == REVIEW and r["review_status"] in (None, REVIEW)]
-    for r in targets:
-        db().update_item(job_id, r["idx"], state="pending")
-    if targets:
-        db().requeue_job(job_id)
-        jobs().wakeup.set()
+    if targets and not jobs().recheck(job_id, idxs=[r["idx"] for r in targets]):
+        flash("This batch is finalized. Reopen it first.", "error")
+        return redirect(url_for("main.job_page", job_id=job_id))
     audit("batch_recheck", f"{job_id} {len(targets)} item(s)")
     flash(f"Checking {len(targets)} 'Needs review' certificate(s) again. Teacher decisions are kept." if targets
           else "Nothing to check again: no undecided 'Needs review' results.", "message")
@@ -461,13 +459,14 @@ def job_finalize(job_id: str) -> Any:
     if job["display_status"] != "Needs Review":
         flash("Only a batch that has finished checking can be finalized.", "error")
         return redirect(url_for("main.job_page", job_id=job_id))
-    pending = sum(1 for r in db().all_items(job_id)
-                  if r["auto_status"] == REVIEW and r["review_status"] in (None, REVIEW))
-    if pending and not request.form.get("accept_pending"):
+    outcome, pending = db().finalize_job(job_id, g.user["id"], bool(request.form.get("accept_pending")))
+    if outcome == "not_ready":
+        flash("Only a batch that has finished checking can be finalized.", "error")
+        return redirect(url_for("main.job_page", job_id=job_id))
+    if outcome == "pending":
         flash(f"{pending} certificate(s) still need review. Review them, or tick the box to finalize anyway "
               "(they will stay 'Needs review' in the report).", "error")
         return redirect(url_for("main.job_page", job_id=job_id))
-    db().update_job(job_id, phase=FINALIZED, finalized_at=now(), finalized_by=g.user["id"])
     audit("batch_finalized", f"{job_id} ({pending} unresolved)")
     removed = ""
     if _site().get("retention") == "finalize":
@@ -573,8 +572,11 @@ def item_review(job_id: str, idx: int) -> Any:
         return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
     decision = request.form.get("decision", "")
     note = request.form.get("note", "").strip()[:2000]
+    locked_msg = "This batch is finalized, so decisions are locked. Reopen the batch to change them."
     if decision == "clear":
-        db().update_item(job_id, idx, review_status=None, review_note="", reviewed_by=None, reviewed_at=None)
+        if not db().set_review(job_id, idx, review_status=None, review_note="", reviewed_by=None, reviewed_at=None):
+            flash(locked_msg, "error")
+            return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
         audit("review_cleared", f"{job_id}/{idx}")
         flash("Teacher decision removed; the automatic result applies again.", "message")
     elif decision in (GENUINE, FAKE, REVIEW):
@@ -582,8 +584,10 @@ def item_review(job_id: str, idx: int) -> Any:
         if overriding and len(note) < 10:
             flash("Overriding the automatic result needs a short reason (at least 10 characters).", "error")
             return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
-        db().update_item(job_id, idx, review_status=decision, review_note=note, reviewed_by=g.user["id"],
-                         reviewed_at=now())
+        if not db().set_review(job_id, idx, review_status=decision, review_note=note, reviewed_by=g.user["id"],
+                               reviewed_at=now()):
+            flash(locked_msg, "error")
+            return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
         audit("review_set", f"{job_id}/{idx} {row['auto_status']} -> {decision}")
         flash(f"Saved: {STATUS_LABELS[decision]}." if decision != REVIEW else "Kept as 'Needs review'.", "message")
     else:
@@ -606,7 +610,9 @@ def item_recheck(job_id: str, idx: int) -> Any:
     if row["file_name"] and not row["file_key"]:
         flash("The uploaded file was already deleted (retention setting), so only the link can be checked again.",
               "message")
-    jobs().recheck(job_id, idx)
+    if not jobs().recheck(job_id, idx):
+        flash("This batch is finalized. Reopen it to check certificates again.", "error")
+        return redirect(url_for("main.item_page", job_id=job_id, idx=idx))
     audit("item_recheck", f"{job_id}/{idx}")
     flash("Checking this certificate again… Your decision (if any) is kept.", "message")
     return redirect(url_for("main.job_page", job_id=job_id))

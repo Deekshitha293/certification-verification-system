@@ -15,6 +15,7 @@ from werkzeug.security import generate_password_hash
 
 from certverify import backup as B
 from certverify import create_app, demo
+from certverify import transfer as T
 from certverify.batch import collect_files
 from certverify.db import Database
 from certverify.engine import Context, finalize_batch, verify
@@ -327,21 +328,39 @@ def test_demo_fetcher_never_uses_the_network():
 def test_backup_and_restore_roundtrip(app, admin, tmp_path):
     admin.post("/check/single", data={"student_name": "Priya Sharma", "link": f"https://ude.my/{OWNER_ID}"})
     run(app)
-    app.extensions["db"].set_settings({"institution_name": "Before"})
+    db = app.extensions["db"]
+    db.set_settings({"institution_name": "Before"})
+    before = T.summary(T.read_dataset(db.engine))
     zdata = admin.post("/backup/create").data
-    assert zipfile.ZipFile(io.BytesIO(zdata)).namelist()[:2] == ["manifest.json", "database.sqlite3"]
-    app.extensions["db"].set_settings({"institution_name": "After"})
+    z = zipfile.ZipFile(io.BytesIO(zdata))
+    assert z.namelist()[0] == "manifest.json" and "database/items.json" in z.namelist()
+    manifest = json.loads(z.read("manifest.json"))
+    assert manifest["format"] == 2 and manifest["tables"]["items"]["rows"] == 1
+    db.set_settings({"institution_name": "After"})
+    db.audit(None, "something_after_the_backup")
     r = admin.post("/backup/restore", data={"backup": (io.BytesIO(zdata), "b.zip"), "confirm": "1"},
                    content_type="multipart/form-data")
     assert r.status_code == 302 and "/login" in r.headers["Location"]
-    assert app.extensions["db"].get_settings()["institution_name"] == "Before"
+    assert db.get_settings()["institution_name"] == "Before"
+    after = T.summary(T.read_dataset(db.engine))
+    for table in ("users", "jobs", "items", "registry", "settings"):
+        assert after[table] == before[table], table
     assert list((tmp_path / "backups").glob("before-restore-*.zip"))
+    # ids keep counting after a restore (no clash with restored rows)
+    new_id = db.create_user("new@college.edu", "New", "x")
+    assert new_id > max(u["id"] for u in db.list_users() if u["email"] != "new@college.edu")
 
 
-def _tamper(zdata, change):
+def _tamper(zdata, change, rehash=False):
+    import hashlib
+
     src = zipfile.ZipFile(io.BytesIO(zdata))
     files = {n: src.read(n) for n in src.namelist()}
     change(files)
+    if rehash:
+        manifest = json.loads(files["manifest.json"])
+        manifest["files"] = {n: hashlib.sha256(d).hexdigest() for n, d in files.items() if n != "manifest.json"}
+        files["manifest.json"] = json.dumps(manifest).encode()
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as z:
         for n, d in files.items():
@@ -349,47 +368,121 @@ def _tamper(zdata, change):
     return out.getvalue()
 
 
+def _edit_table(files, name, edit):
+    body = json.loads(files[f"database/{name}.json"])
+    edit(body)
+    files[f"database/{name}.json"] = json.dumps(body).encode()
+
+
 def test_restore_rejects_damaged_or_foreign_backups(app):
     db = app.extensions["db"]
+    db.create_user("head@college.edu", "Head", "x", role="admin")
+    db.create_job("b" * 32, 1, "single", "t", [], [{"source": "s"}])
     good = B.create_backup(db, app.config["DATA_DIR"])
-    B.inspect_backup(good)
+    assert B.inspect_backup(good)["items"] == 1
 
     def flip(files):
-        data = bytearray(files["database.sqlite3"])
+        data = bytearray(files["database/users.json"])
         data[len(data) // 2] ^= 0xFF
-        files["database.sqlite3"] = bytes(data)
+        files["database/users.json"] = bytes(data)
 
     def extra(files):
         files["../evil.py"] = b"x"
 
-    def no_admin(files):
-        m = sqlite3.connect(":memory:")
-        m.deserialize(B._rollback_header(files["database.sqlite3"]))
-        m.execute("UPDATE users SET role='staff'")
-        m.commit()
-        files["database.sqlite3"] = m.serialize()
-        manifest = json.loads(files["manifest.json"])
-        import hashlib
+    def role_col(body):
+        return body["columns"].index("role")
 
-        manifest["files"]["database.sqlite3"] = hashlib.sha256(files["database.sqlite3"]).hexdigest()
+    def no_admin(files):
+        _edit_table(files, "users", lambda b: [r.__setitem__(role_col(b), "staff") for r in b["rows"]])
+
+    def wrong_type(files):
+        _edit_table(files, "users", lambda b: [r.__setitem__(b["columns"].index("is_active"), 1)
+                                               for r in b["rows"]])
+
+    def orphan(files):
+        _edit_table(files, "items", lambda b: [r.__setitem__(b["columns"].index("job_id"), "c" * 32)
+                                               for r in b["rows"]])
+
+    def row_count(files):
+        manifest = json.loads(files["manifest.json"])
+        manifest["tables"]["items"]["rows"] = 5
         files["manifest.json"] = json.dumps(manifest).encode()
 
-    for change, message in [(flip, "checksum"), (extra, "unexpected file"), (no_admin, "administrator")]:
+    def too_long(files):
+        _edit_table(files, "jobs", lambda b: [r.__setitem__(b["columns"].index("title"), "x" * 301)
+                                              for r in b["rows"]])
+
+    cases = [(flip, False, "checksum"), (extra, False, "unexpected file"), (no_admin, True, "administrator"),
+             (wrong_type, True, "wrong type"), (orphan, True, "missing jobs"), (row_count, True, "row count"),
+             (too_long, True, "longer than 300")]
+    for change, rehash, message in cases:
         with pytest.raises(B.BackupError, match=message):
-            B.inspect_backup(_tamper(good, change))
+            B.inspect_backup(_tamper(good, change, rehash))
     with pytest.raises(B.BackupError):
         B.inspect_backup(b"not a zip")
 
 
-def test_old_database_is_migrated(tmp_path):
-    url = f"sqlite:///{tmp_path / 'old.db'}"
-    Database(url)
+def test_failed_restore_changes_nothing(app, monkeypatch):
+    """If the database refuses a row half-way, the whole restore is rolled back."""
+    db = app.extensions["db"]
+    db.create_user("head@college.edu", "Head", "x", role="admin")
+    db.set_settings({"institution_name": "Original"})
+    good = B.create_backup(db, app.config["DATA_DIR"])
+    db.set_settings({"institution_name": "Current"})
+    db.create_job("d" * 32, 1, "single", "keep me", [], [{"source": "s"}])
+    before = T.summary(T.read_dataset(db.engine))
+
+    real_insert = T.insert
+
+    def failing_insert(table):
+        if table.name == "users":  # meta and settings are already replaced at this point
+            raise RuntimeError("disk full (simulated)")
+        return real_insert(table)
+
+    monkeypatch.setattr(T, "insert", failing_insert)
+    with pytest.raises(B.BackupError, match="rolled back"):
+        B.restore_backup(db, app.config["DATA_DIR"], app.extensions["storage"], good)
+    monkeypatch.setattr(T, "insert", real_insert)
+    assert T.summary(T.read_dataset(db.engine)) == before
+    assert db.get_settings()["institution_name"] == "Current"
+
+
+def test_backup_from_the_old_sqlite_format_still_restores(app, tmp_path):
+    """Backups made before the PostgreSQL change (an SQLite file inside the ZIP) restore
+    into whichever database the app uses now."""
+    import hashlib
+
+    old = Database(f"sqlite:///{tmp_path / 'old.db'}")
+    uid = old.create_user("old.admin@college.edu", "Old Admin", "x", role="admin")
+    old.create_job("e" * 32, uid, "single", "Old batch", ["note"], [{"source": "Row 2", "student_name": "Asha"}])
+    old.engine.dispose()
     con = sqlite3.connect(tmp_path / "old.db")
-    con.execute("ALTER TABLE jobs DROP COLUMN phase")
-    con.execute("ALTER TABLE items DROP COLUMN image_hash")
-    con.execute("UPDATE meta SET value='2'")
-    con.commit()
+    blob = con.serialize()
     con.close()
+    manifest = {"app": "certverify", "format": 1, "schema_version": 3, "created_at": "2026-01-01T00:00:00+00:00",
+                "files": {"database.sqlite3": hashlib.sha256(blob).hexdigest()}}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("manifest.json", json.dumps(manifest))
+        z.writestr("database.sqlite3", blob)
+    db = app.extensions["db"]
+    B.restore_backup(db, app.config["DATA_DIR"], app.extensions["storage"], buf.getvalue())
+    assert db.get_user_by_email("old.admin@college.edu")["role"] == "admin"
+    assert db.get_job("e" * 32)["title"] == "Old batch"
+    assert db.get_item("e" * 32, 0)["student_name"] == "Asha"
+
+
+def test_old_database_is_migrated(databases):
+    url = databases.new("old")
+    Database(url).engine.dispose()
+    from sqlalchemy import create_engine, text
+
+    eng = create_engine(url)
+    with eng.begin() as c:
+        c.execute(text("ALTER TABLE jobs DROP COLUMN phase"))
+        c.execute(text("ALTER TABLE items DROP COLUMN image_hash"))
+        c.execute(text("UPDATE meta SET value='2'"))
+    eng.dispose()
     db = Database(url)
     assert db.schema_version() == 3
     db.create_job("a" * 32, None, "single", "t", [], [])
