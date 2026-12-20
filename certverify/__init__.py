@@ -1,6 +1,6 @@
 """Certificate Verification System: find fake online-course certificates.
 
-Local-first: Flask + SQLite + local file storage + local Tesseract OCR.
+Local-first: Flask + SQLite or self-hosted PostgreSQL + local file storage + local Tesseract OCR.
 No cloud service, paid API or AI key is needed.
 """
 
@@ -49,7 +49,7 @@ def create_app(overrides: dict | None = None, start_worker: bool | None = None) 
     app.config.update(build_config(overrides))
     _setup_logging(app.config["LOG_DIR"], app.config["TESTING"])
 
-    db = Database(app.config["DATABASE_URL"])
+    db = Database(app.config["DATABASE_URL"], pool_size=app.config["DB_POOL_SIZE"])
     storage = make_storage(app.config["STORAGE_BACKEND"], app.config["STORAGE_DIR"])
     fetcher = Fetcher(timeout=app.config["HTTP_TIMEOUT"], enabled=app.config["ENABLE_ONLINE_CHECKS"])
     service = JobService(db, storage, fetcher, app.config["WORKER_THREADS"], app.config["KEEP_UPLOADED_FILES"])

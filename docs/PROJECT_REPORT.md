@@ -114,7 +114,7 @@ Nobody can sign up by themselves. Only people the admin creates an account for c
 | Order board | **Job queue** (stored in the database) | List of certificates waiting to be checked |
 | Cooks | **4 worker threads** | Do the slow checking in the background |
 | Recipe book | **Engine** | The step-by-step checking rules |
-| Store room | **SQLite database + files folder** | Keeps everything |
+| Store room | **Database (PostgreSQL on the server, or the built-in SQLite file) + files folder** | Keeps everything |
 | Bill | **Excel + PDF** | Final output |
 
 **Key idea:** the waiter does not cook. Flask saves the work to the queue and answers the teacher
@@ -136,9 +136,9 @@ immediately. The workers do the slow part. So the page never freezes.
              │ save batch                   │ read results
              ▼                              ▲
  ┌──────────────────────┐        ┌──────────────────────────┐
- │ SQLite DATABASE      │        │ FILE STORAGE (data/files)│
- │ users, batches,      │        │ uploaded certificates    │
- │ results, queue, logs │        └──────────────────────────┘
+ │ DATABASE (PostgreSQL │        │ FILE STORAGE (data/files)│
+ │ or SQLite) users,    │        │ uploaded certificates    │
+ │ batches, queue, logs │        └──────────────────────────┘
  └──────────┬───────────┘
             │ "any work to do?"
             ▼
@@ -346,7 +346,14 @@ confusing Fake.
 
 ## 12. The database
 
-**SQLite**: the whole database is **one file** (`data/certverify.db`). No database server, ₹0.
+The app works with **two databases**, using the same code:
+
+* **PostgreSQL** (the department server). A free database server that runs on the same PC. Many
+  teachers and workers can write at the same time. It is used when `DATABASE_URL` is set in `.env`.
+* **SQLite** (one laptop). The whole database is **one file** (`data/certverify.db`), with no
+  database server. It is used when `DATABASE_URL` is not set.
+
+Both cost ₹0, and both keep all data on the college PC.
 
 ```
  data/
@@ -375,14 +382,26 @@ The `data/` folder is in `.gitignore`, so student data is **never pushed to GitH
 ```
 
 Smart details:
-* **WAL mode:** the web pages and the workers can read and write at the same time.
-* **SQLAlchemy Core:** the code is not tied to SQLite; moving to **PostgreSQL** later is a
-  settings change.
+* **SQLAlchemy Core:** the code is not tied to one database. The same queries run on PostgreSQL and
+  SQLite, and the tests run on both.
+* **No double work (PostgreSQL):** a worker takes a batch with `SELECT … FOR UPDATE SKIP LOCKED`.
+  That means "lock the row I take, and skip rows another worker has already locked". Two workers
+  can never take the same batch.
+* **No lost updates:** reviews, re-checks, uploads to a draft and finalizing first lock the batch
+  row. Two teachers clicking at the same moment cannot overwrite each other, and a review cannot
+  sneak in while a batch is being finalized.
+* **WAL mode (SQLite):** the web pages and the workers can read and write at the same time.
+* **Moving to PostgreSQL:** `migrate_to_postgres.bat` first backs up the old file. It then copies
+  every table in one transaction and checks the row counts, a SHA-256 checksum of every table and
+  every relationship. If anything differs, nothing is kept. The old file is never changed, so going
+  back is one line in `.env`.
 * **Retention:** uploaded files are deleted automatically (after finalizing, or after 7/30/90 days;
   default 90). Results and decisions are kept.
-* **Backup and restore:** one ZIP with the database, a manifest and a SHA-256 checksum of every
-  file. Restore checks everything first (checksums, integrity, at least one admin) and makes a
-  safety backup before replacing anything.
+* **Backup and restore:** one ZIP with every table as a JSON file, a manifest and a SHA-256
+  checksum of every file and table. It works the same on both databases, and a backup from one
+  restores into the other. Restore checks everything first (checksums, row counts, types,
+  relationships, at least one admin) and makes a safety backup. It then replaces the data in one
+  transaction, so a failure changes nothing.
 
 ---
 
@@ -435,7 +454,7 @@ Smart details:
 | One PC | Disk failure loses data | Weekly backup to another drive |
 
 **Is it ready for an institution?** Yes for a department pilot on a trusted college network. For
-the whole university at once: PostgreSQL, a proper server and HTTPS.
+the whole university at once: a proper server and HTTPS (PostgreSQL is already supported).
 
 ---
 
@@ -446,7 +465,8 @@ the whole university at once: PostgreSQL, a proper server and HTTPS.
 | **Python 3.12** | Main language | Great libraries for PDFs, images, OCR |
 | **Flask** | Web framework | Simple, small, easy to understand |
 | **Waitress** | Production web server | Works on Windows (Gunicorn doesn't) |
-| **SQLite + SQLAlchemy Core** | Database | One file, ₹0, no install; can switch to PostgreSQL later |
+| **PostgreSQL 16 / SQLite + SQLAlchemy Core** | Database | PostgreSQL: many users at once, ₹0 self-hosted. SQLite: one file, no install. One codebase for both |
+| **psycopg 3** | PostgreSQL driver | Official modern driver, ready-made Windows wheels (no compiler) |
 | **Tesseract** | OCR | Free, offline, student data stays local |
 | **pypdf + pypdfium2** | Read PDF text and render PDF pages to images | Free and reliable |
 | **OpenCV + Pillow** | Image processing, QR codes, picture comparison | Industry standard, free |
@@ -551,7 +571,7 @@ STAR = **S**ituation, **T**ask, **A**ction, **R**esult.
 | Choice | Alternative | Why |
 |---|---|---|
 | Local app | Cloud app | ₹0, private data, no server to manage; cost: only reachable on campus |
-| SQLite | PostgreSQL | No install, one file to back up; switch later is easy |
+| PostgreSQL + SQLite fallback | PostgreSQL only | PostgreSQL for the shared server; SQLite stays for a single laptop and as the rollback path |
 | Database queue | Redis / Celery | Nothing extra to install, survives crashes; fast enough for hundreds of certificates |
 | Tesseract | Cloud OCR / AI | Free, offline, private; less accurate, so OCR alone can only warn |
 | Rules engine | Machine learning | Explainable, no training data needed |
@@ -566,7 +586,7 @@ STAR = **S**ituation, **T**ask, **A**ction, **R**esult.
 
 | If we need… | Upgrade | Rough cost |
 |---|---|---|
-| Many users at once | PostgreSQL | ₹0 self-hosted |
+| Many users at once | PostgreSQL (done) | ₹0 self-hosted |
 | Access from anywhere | College server or VPS + HTTPS | VPS ≈ ₹400–1,500/month |
 | Thousands of certificates per hour | Redis + more workers | ₹0 self-hosted |
 | College Google/Microsoft login | Single sign-on | Usually ₹0 |
@@ -612,7 +632,13 @@ public by default, or block outbound internet.
 8. **Why background workers?** One check can take 5–30 seconds; the page must not freeze.
 9. **What if the PC restarts mid-batch?** The queue is in the database with a lease; work resumes
    where it stopped.
-10. **Why SQLite?** Free, no install, one file, enough for a department; PostgreSQL is an easy switch.
+10. **Why PostgreSQL, and why keep SQLite?** PostgreSQL lets many teachers and workers write at
+    once, and its row locks (`FOR UPDATE SKIP LOCKED`) stop duplicate job processing. SQLite stays
+    for a single laptop and as the rollback: the migration never changes the old file.
+10a. **How did you migrate safely?** First a verified backup. Then a copy inside one transaction,
+    checking row counts, a SHA-256 of every table, relationships and id counters. On any
+    difference, everything is rolled back. Tests cover a failure half-way, a re-run and the way
+    back.
 11. **How are passwords stored?** As scrypt hashes, never plain text, plus lockout.
 12. **What is CSRF?** A trick where another website makes your logged-in browser submit a form.
     Every form has a secret token to stop it.
@@ -627,7 +653,7 @@ public by default, or block outbound internet.
     mocked the internet, plus one live Udemy test and a browser walkthrough.
 17. **Hardest bug?** The PDF library crash under threads (Section 18, story 1).
 18. **What would you improve?** HTTPS on the LAN, validating NPTEL with real certificates, college
-    single sign-on, PostgreSQL for bigger scale.
+    single sign-on, testing the Windows scripts on a real Windows PC.
 19. **Is student data safe?** It never leaves the college PC; invite-only access; audit log; known
     gaps are HTTPS and disk encryption, both free to fix.
 20. **Why not use AI?** Needs paid APIs or training data, sends data outside, and can't explain a
@@ -657,6 +683,10 @@ public by default, or block outbound internet.
 | **Worker thread** | A helper that does work in the background |
 | **Lease** | A timed claim on a job; if the worker dies, the claim expires and work resumes |
 | **WAL mode** | SQLite setting that lets reading and writing happen together |
+| **PostgreSQL** | A free database server; many users can write at the same time |
+| **Transaction** | A group of changes that is saved all together or not at all |
+| **Row lock / SKIP LOCKED** | "This row is mine for now"; others skip it instead of waiting |
+| **Migration** | Copying the data from the old database to the new one, then checking it |
 | **CSRF** | Attack that tricks your browser into submitting a form |
 | **CSP** | Browser rule: only run scripts from our own app |
 | **SSRF** | Attack that tricks a server into visiting places it shouldn't |

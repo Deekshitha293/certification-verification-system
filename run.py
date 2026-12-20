@@ -7,6 +7,8 @@
     python run.py check           check the installation (Python packages, Tesseract, data folder)
     python run.py create-admin    create an administrator account from the console
     python run.py worker          run only the background worker (optional, advanced)
+    python run.py setup-postgres  create the PostgreSQL database + app account, write .env
+    python run.py migrate-db      copy the data from the built-in SQLite database to PostgreSQL
 
 Windows users normally just double-click start.bat (or the desktop shortcut
 "Start Certificate Verifier") and stop.bat. Works the same on macOS and Linux.
@@ -191,7 +193,7 @@ def check(args: argparse.Namespace) -> None:
           + ("" if ok else " (version 3.12 or newer is needed)"))
     problems += not ok
     for module in ("flask", "flask_wtf", "sqlalchemy", "waitress", "requests", "pypdf", "pypdfium2", "PIL",
-                   "numpy", "cv2", "openpyxl", "reportlab", "rapidfuzz"):
+                   "numpy", "cv2", "openpyxl", "reportlab", "rapidfuzz", "psycopg"):
         try:
             __import__(module)
         except ImportError:
@@ -219,11 +221,21 @@ def check(args: argparse.Namespace) -> None:
         probe.write_text("ok", encoding="utf-8")
         probe.unlink()
         Path(app.config["STORAGE_DIR"]).mkdir(parents=True, exist_ok=True)
-        users = app.extensions["db"].count_users()
+        db = app.extensions["db"]
+        users = db.count_users()
+        kind = "PostgreSQL" if db.is_postgres else "SQLite (built-in)"
+        print(f"[OK] Database: {kind} - {db.safe_url}")
         print(f"[OK] Data folder and database ready: {data_dir}")
         print(f"[OK] {users} account(s)" if users else "[OK] No accounts yet: the first start opens the setup page.")
     except Exception as exc:  # report, do not crash the setup script
-        print(f"[PROBLEM] Could not prepare the data folder / database: {exc}")
+        from certverify.db import safe_url
+
+        print(f"[PROBLEM] Could not prepare the data folder / database: {str(exc).splitlines()[0][:300]}")
+        url = os.environ.get("DATABASE_URL", "")
+        if url:
+            print(f"          DATABASE_URL in .env: {safe_url(url)}")
+            print("          Is the PostgreSQL service running (Windows: Services > postgresql-x64-16)?")
+            print("          Are the host, port, database name and password in .env correct?")
         problems += 1
 
     if _running_here(args.port):
@@ -259,6 +271,100 @@ def create_admin(_: argparse.Namespace) -> None:
     print(f"Administrator {email} created. Start the app with: python run.py")
 
 
+def _set_env_value(key: str, value: str, path: Path = Path(".env")) -> None:
+    """Write KEY=value into .env (replacing an existing line). .env is in .gitignore."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    lines = [ln for ln in lines if not ln.strip().startswith(f"{key}=")]
+    lines.append(f"{key}={value}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with contextlib.suppress(OSError):  # Windows has no chmod
+        path.chmod(0o600)
+
+
+def setup_postgres(args: argparse.Namespace) -> None:
+    """Create the database and a limited app account in a local PostgreSQL, then save
+    DATABASE_URL in .env. Uses the PostgreSQL superuser password once; it is not stored."""
+    import secrets
+    from urllib.parse import quote
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import URL
+
+    print("PostgreSQL set-up for Certificate Verifier (press Enter to accept the value in brackets)")
+    host = input("PostgreSQL host [127.0.0.1]: ").strip() or "127.0.0.1"
+    port = int(input("PostgreSQL port [5432]: ").strip() or "5432")
+    superuser = input("Administrator user name [postgres]: ").strip() or "postgres"
+    su_password = getpass.getpass(f"Password of '{superuser}' (chosen when PostgreSQL was installed): ")
+    db_name = input("Database name to create [certverify]: ").strip() or "certverify"
+    app_user = input("App account to create [certverify_app]: ").strip() or "certverify_app"
+    for value in (db_name, app_user):
+        if not value.replace("_", "").isalnum() or not value[0].isalpha():
+            sys.exit(f"'{value}' is not allowed: use letters, digits and _ only, starting with a letter.")
+    app_password = secrets.token_urlsafe(24)
+
+    admin = create_engine(URL.create("postgresql+psycopg", username=superuser, password=su_password, host=host,
+                                     port=port, database="postgres"), isolation_level="AUTOCOMMIT",
+                          connect_args={"connect_timeout": 10})
+    try:
+        with admin.connect() as c:
+            if c.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :u"), {"u": app_user}).first():
+                # token_urlsafe gives only A-Z a-z 0-9 - _, so it is safe inside quotes
+                c.execute(text(f'ALTER ROLE "{app_user}" WITH LOGIN PASSWORD \'{app_password}\''))
+                print(f"[OK] App account '{app_user}' existed: password renewed")
+            else:
+                c.execute(text(f'CREATE ROLE "{app_user}" WITH LOGIN PASSWORD \'{app_password}\''))
+                print(f"[OK] App account '{app_user}' created (not a superuser)")
+            if c.execute(text("SELECT 1 FROM pg_database WHERE datname = :d"), {"d": db_name}).first():
+                print(f"[OK] Database '{db_name}' already exists: kept as it is")
+            else:
+                # C collation: text sorts byte by byte, exactly like SQLite did.
+                c.execute(text(f'CREATE DATABASE "{db_name}" OWNER "{app_user}" ENCODING \'UTF8\' '
+                               "LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"))
+                print(f"[OK] Database '{db_name}' created")
+            c.execute(text(f'REVOKE ALL ON DATABASE "{db_name}" FROM PUBLIC'))
+            c.execute(text(f'GRANT CONNECT, TEMPORARY ON DATABASE "{db_name}" TO "{app_user}"'))
+    except Exception as exc:  # noqa: BLE001 - explain, do not show a traceback
+        sys.exit(f"[PROBLEM] Could not set up PostgreSQL: {str(exc).splitlines()[0][:300]}\n"
+                 "          Check that PostgreSQL is installed and running, and the password is right.")
+    finally:
+        admin.dispose()
+
+    url = f"postgresql+psycopg://{app_user}:{quote(app_password, safe='')}@{host}:{port}/{db_name}"
+    _set_env_value("DATABASE_URL", url)
+    os.environ["DATABASE_URL"] = url
+    from certverify.db import Database
+
+    Database(url).engine.dispose()  # creates the tables as the app account: proves the account works
+    print("[OK] Tables created. DATABASE_URL saved in .env (this file is never uploaded to GitHub).")
+    print("\nNext: if you already used the app with the built-in database, copy that data now:")
+    print("    python run.py migrate-db      (or double-click migrate_to_postgres.bat)")
+
+
+def migrate_db(args: argparse.Namespace) -> None:
+    from certverify.config import build_config
+    from certverify.migrate import MigrationError, migrate
+
+    cfg = build_config({"SECRET_KEY": "not-needed-for-migration"})
+    default_sqlite = f"sqlite:///{(Path(cfg['DATA_DIR']) / 'certverify.db').as_posix()}"
+    source = args.source or default_sqlite
+    target = args.target or os.environ.get("DATABASE_URL", "")
+    if not target or target.startswith("sqlite") and not args.target:
+        sys.exit("[PROBLEM] No PostgreSQL database configured. Run 'python run.py setup-postgres' first, "
+                 "or pass --target postgresql+psycopg://user:password@host/db")
+    if _running_here(args.port):
+        sys.exit("[PROBLEM] The app is running. Stop it first (stop.bat), so no new data arrives while copying.")
+    print("Copying all data. The original database is backed up first and is not changed.\n")
+    try:
+        report = migrate(source, target, cfg["DATA_DIR"])
+    except MigrationError as exc:
+        sys.exit(f"\n[PROBLEM] Migration stopped, nothing was changed in the target: {exc}")
+    print(f"\nMigration complete and verified. Report: {report['report_file']}")
+    for w in report.get("warnings", []):
+        print(f"[WARNING] {w}")
+    print("The app now uses PostgreSQL (DATABASE_URL in .env). Start it as usual.")
+    print("To go back to the old database at any time: put # in front of DATABASE_URL in .env and restart.")
+
+
 def worker(_: argparse.Namespace) -> None:
     from certverify import create_app
     from certverify.jobs import Worker
@@ -273,15 +379,18 @@ def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Certificate Verifier")
     parser.add_argument("command", nargs="?", default="serve",
-                        choices=["serve", "stop", "check", "create-admin", "worker"])
+                        choices=["serve", "stop", "check", "create-admin", "worker", "setup-postgres",
+                                 "migrate-db"])
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
     parser.add_argument("--lan", action="store_true", help="listen on all network interfaces (trusted networks only)")
     parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--source", help="migrate-db: database to copy from (default: the built-in SQLite file)")
+    parser.add_argument("--target", help="migrate-db: database to copy into (default: DATABASE_URL)")
     args = parser.parse_args()
-    {"serve": serve, "stop": stop, "check": check, "create-admin": create_admin,
-     "worker": worker}[args.command](args)
+    {"serve": serve, "stop": stop, "check": check, "create-admin": create_admin, "worker": worker,
+     "setup-postgres": setup_postgres, "migrate-db": migrate_db}[args.command](args)
 
 
 if __name__ == "__main__":

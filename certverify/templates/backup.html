@@ -3,7 +3,7 @@
 {% block content %}
 <h1>Backup &amp; restore</h1>
 {% if not supported %}
-<div class="alert alert-error">Backups from this screen work with the built-in SQLite database. You are using another database: back it up with its own tools.</div>
+<div class="alert alert-error">This database cannot be backed up from this screen.</div>
 {% else %}
 <div class="grid2">
   <form class="card" method="post" action="{{ url_for('admin.backup_create') }}">

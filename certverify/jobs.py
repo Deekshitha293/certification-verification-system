@@ -20,6 +20,7 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import socket
 import threading
 import time
@@ -28,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 
 import cv2
 
-from .db import CHECKED, DONE, FAILED, FINALIZED, PENDING, QUEUED, RUNNING, Database, new_job_id, now
+from .db import CHECKED, DONE, FAILED, FINALIZED, QUEUED, RUNNING, Database, new_job_id, now
 from .engine import Context, finalize_batch, verify, visual_compare
 from .extract import first_page_image
 from .models import Result, Submission
@@ -50,7 +51,10 @@ class JobService:
         self.worker_threads = max(1, worker_threads)
         self.keep_files = keep_files
         self.wakeup = threading.Event()
-        self.worker_id = f"{socket.gethostname()}-{os.getpid()}"
+        # Unique per service instance, so two workers (threads, processes or PCs) sharing one
+        # PostgreSQL database can never mistake each other's leases.
+        self.worker_id = f"{socket.gethostname()[:30]}-{os.getpid()}-{secrets.token_hex(4)}"
+        self._draft_lock = threading.Lock()
         # Serves synthetic "official" copies for demo batches (see demo.py); never the internet.
         self.demo_fetcher: object | None = None
 
@@ -79,22 +83,25 @@ class JobService:
         return job_id
 
     def add_to_draft(self, job_id: str, submissions: list[Submission], notes: list[str]) -> None:
-        start = self.db.next_index(job_id)
-        rows = self._store(job_id, start, submissions)
-        self.db.append_items(job_id, rows, notes)
+        # Files are stored under their item numbers before the rows are written, so two
+        # uploads into the same draft must not overlap; the database re-checks the numbers.
+        with self._draft_lock:
+            start = self.db.next_index(job_id)
+            rows = self._store(job_id, start, submissions)
+            self.db.append_items(job_id, rows, notes, expected_start=start)
 
     def start(self, job_id: str) -> None:
         """Draft -> processing."""
         self.db.update_job(job_id, status=QUEUED, phase="active")
         self.wakeup.set()
 
-    def recheck(self, job_id: str, idx: int | None = None) -> None:
-        """Check one item (or every item) again, e.g. after the issuer was unreachable."""
-        targets = [self.db.get_item(job_id, idx)] if idx is not None else self.db.all_items(job_id)
-        for item in filter(None, targets):
-            self.db.update_item(job_id, item["idx"], state=PENDING)
-        self.db.requeue_job(job_id)
-        self.wakeup.set()
+    def recheck(self, job_id: str, idx: int | None = None, idxs: list[int] | None = None) -> bool:
+        """Check one item, some items or every item again (e.g. after the issuer was
+        unreachable). Returns False if the batch was finalized meanwhile (nothing changes)."""
+        ok = self.db.mark_for_recheck(job_id, [idx] if idx is not None else idxs)
+        if ok:
+            self.wakeup.set()
+        return ok
 
     def delete(self, job_id: str) -> None:
         self.db.delete_job(job_id)
@@ -157,12 +164,14 @@ class JobService:
         threading.Thread(target=heartbeat, name="lease-heartbeat", daemon=True).start()
         try:
             self._process(job_id)
-            self.db.finish_job(job_id, DONE)
-            if self.db.pending_items(job_id):  # "Check again" pressed during finalisation
+            if not self.db.finish_job(job_id, DONE, worker_id=self.worker_id):
+                log.warning("job %s: lease was taken over by another worker; leaving it to them", job_id)
+            elif self.db.pending_items(job_id):  # "Check again" pressed during finalisation
                 self.db.requeue_job(job_id)
         except Exception:
             log.exception("job %s failed", job_id)
-            self.db.finish_job(job_id, FAILED, "Processing failed unexpectedly. Use 'Check again' to retry.")
+            self.db.finish_job(job_id, FAILED, "Processing failed unexpectedly. Use 'Check again' to retry.",
+                               worker_id=self.worker_id)
         finally:
             stop.set()
         return True

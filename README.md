@@ -187,6 +187,59 @@ Everything is stored **only on this computer**, in the `data` folder inside the 
 * **Restore:** on the same page. The backup is fully checked before anything is replaced, and a
   safety copy of the current data is saved first in `data\backups`.
 * **Moving to a new computer:** install there (step 1), then restore your backup.
+* A backup made with the built-in database restores into PostgreSQL and the other way round.
+
+## 6a. Department server: PostgreSQL (optional)
+
+The built-in database is enough for one computer. Use PostgreSQL when the app runs on a
+department server that many teachers use at the same time. PostgreSQL is free and runs on the
+same computer. Nothing goes to the internet.
+
+**Install (once, about 15 minutes):**
+
+1. Finish step 1 above.
+2. Download the **PostgreSQL 16 Windows installer** from
+   <https://www.postgresql.org/download/windows/> (the EDB installer). Run it and accept the
+   defaults:
+   * port `5432`
+   * components: *PostgreSQL Server* and *Command Line Tools* (Stack Builder is not needed)
+   * **write down the password** you choose for the `postgres` administrator
+3. Double-click **`setup_postgres.bat`**. It asks for that password once and then:
+   * creates a database `certverify`
+   * creates a limited account `certverify_app` (not an administrator) with a long random password
+   * saves the connection in the `.env` file (never uploaded to GitHub)
+   * creates the tables and runs a self-check
+
+   The `postgres` password is used only during set-up and is not stored.
+4. **If you already used the app** with the built-in database, `setup_postgres.bat` offers to run
+   **`migrate_to_postgres.bat`**. It stops the app and copies everything, then verifies the copy:
+   * every table's row count and a SHA-256 checksum of every table
+   * every relationship between tables
+   * the id counters
+
+   Before copying, it makes a verified backup of your old database in `data\backups`. The old
+   database file itself is **not changed**. A report is saved next to the backup
+   (`migration-report-....txt`).
+5. Start the app as usual (`start.bat` or `start_lan.bat`). `run.py check` shows
+   `[OK] Database: PostgreSQL`.
+
+**Going back (rollback):** open `.env` in Notepad, put `#` in front of the `DATABASE_URL` line and
+start the app again. It uses the old built-in database exactly as it was before the migration.
+Work done after the migration exists only in PostgreSQL. To carry it back, make a backup in the app
+*before* switching, then restore it after switching back.
+
+**Backups** work the same way on PostgreSQL (*Admin → Backup & restore*). No extra tools such as
+pg_dump are needed.
+
+**If something goes wrong:**
+
+* *"Database: cannot connect"*: open *Services* (Windows key, type `services`). Check that
+  `postgresql-x64-16` is *Running*, and set it to *Automatic*.
+* *"password authentication failed"* during set-up: this is the `postgres` password from the
+  installer. Running `setup_postgres.bat` again is safe. It keeps the existing data and gives the
+  app account a new password.
+* *Migration "target database already contains data"*: the migration was already done. Nothing
+  was changed.
 
 ## 7. If something goes wrong
 
@@ -225,6 +278,9 @@ Other commands:
 * `python run.py check` (environment self-check)
 * `python run.py create-admin`
 * `python run.py worker` (separate worker process)
+* `python run.py setup-postgres` (create the PostgreSQL database and app account, write `.env`)
+* `python run.py migrate-db [--source URL] [--target URL]` (copy and verify all data; default:
+  the SQLite file in `DATA_DIR` → `DATABASE_URL`)
 
 Install Tesseract with `brew install tesseract` or `sudo apt install tesseract-ocr`.
 Docker (optional): `docker compose up --build`. Data is kept in `./data`, and the setup link is
@@ -244,6 +300,16 @@ pytest -m "not online"   # offline: synthetic certificates, mocked network
 pytest -m online         # live Udemy lookup (needs internet)
 ```
 
+The suite runs on SQLite by default. To run every test against PostgreSQL as well, point
+`TEST_DATABASE_URL` at a server where the user may create databases. Each test gets its own
+throw-away `cvtest_…` database, which is dropped afterwards.
+
+```bash
+TEST_DATABASE_URL=postgresql+psycopg://postgres:PASSWORD@127.0.0.1:5432/postgres pytest
+```
+
+CI runs both: job `test` (SQLite) and job `test-postgres` (a PostgreSQL 16 service container).
+
 All test data is synthetic. NPTEL and Coursera tests use **mocked** issuer responses. They do
 not prove that live verification works. To add real samples later, see
 [`tests/fixtures/README.md`](tests/fixtures/README.md).
@@ -251,18 +317,22 @@ not prove that live verification works. To add real samples later, see
 ## Architecture
 
 ```
-run.py              launcher (Waitress): serve, stop, check, create-admin, worker
+run.py              launcher (Waitress): serve, stop, check, create-admin, worker,
+                    setup-postgres, migrate-db
 setup_windows.bat   one-time Windows install; start.bat / start_lan.bat / stop.bat
+setup_postgres.bat  optional PostgreSQL set-up; migrate_to_postgres.bat copies existing data
 certverify/
   __init__.py       app factory, startup retention, blueprints
   config.py         settings; local defaults; generated secret key
-  db.py             SQLAlchemy Core schema (v3, auto-migrating) and queries
+  db.py             SQLAlchemy Core schema (v3, auto-migrating) and queries; SQLite or PostgreSQL
+  transfer.py       dialect-neutral table copy: read, validate, load, verify (backup + migration)
+  migrate.py        SQLite -> PostgreSQL migration with backup, checks and a report
   settings.py       institution/branding/retention settings, logo handling
   storage.py        file storage interface + local folder backend
   jobs.py           DB-backed job queue, worker thread, crash recovery, retention
   auth.py           staff accounts, setup token, lockout, roles, activity log
   admin.py          first-run wizard, settings, backup/restore, demo data
-  backup.py         validated backup/restore of database + logo (+ optional files)
+  backup.py         validated backup/restore (per-table JSON + SHA-256 manifest), any database
   demo.py           synthetic demo certificates and an offline fake issuer
   web.py            dashboard, batches, review screen, duplicates, downloads
   engine.py         decision pipeline -> Genuine / Fake / Needs review with evidence
@@ -281,6 +351,17 @@ certverify/
   NPTEL) never turn "not found" or parsed mismatches into *Fake*. These become *Needs review*.
 * Issuer outages always become *Needs review*.
 
+**Database and concurrency** (details: [`docs/POSTGRES_MIGRATION.md`](docs/POSTGRES_MIGRATION.md))
+
+* `DATABASE_URL` set → PostgreSQL. Not set → the built-in SQLite file. The same SQLAlchemy Core
+  code runs on both. There is no ORM and no raw SQL outside a few dialect-guarded statements.
+* Background workers claim jobs with `SELECT … FOR UPDATE SKIP LOCKED` plus a conditional update,
+  so two workers never process the same batch.
+* Leases are renewed by a heartbeat. A crashed worker's batch is taken over after its lease
+  expires. Its late results are refused because `finish_job` checks the worker id.
+* Draft uploads, reviews, re-checks and finalizing lock the batch row. This stops two teachers
+  from overwriting each other, and no review can change a batch while it is being finalized.
+
 **Network access**
 
 The server contacts only an allowlist of official issuer hosts (`net.py`), Google Drive for shared
@@ -297,7 +378,8 @@ Optional environment variables, or a `.env` file. See `.env.example`.
 | `TESSERACT_CMD` | auto | Full path to `tesseract` if it isn't found |
 | `MAX_UPLOAD_MB` / `MAX_FILES_PER_BATCH` | `100` / `500` | Upload limits |
 | `WORKER_THREADS` | `4` | Certificates checked in parallel |
-| `DATABASE_URL` | SQLite in `DATA_DIR` | Future: PostgreSQL URL |
+| `DATABASE_URL` | SQLite in `DATA_DIR` | PostgreSQL, e.g. `postgresql+psycopg://certverify_app:…@127.0.0.1:5432/certverify` (written by `setup-postgres`) |
+| `DB_POOL_SIZE` | `10` | PostgreSQL connections kept open (plus up to 20 extra at peaks) |
 
 The retention period is set in the app (*Admin → Settings*), not by an environment variable.
 
@@ -309,10 +391,15 @@ The retention period is set in the app (*Admin → Settings*), not by an environ
 * Accounts lock after repeated failures.
 * Every form has CSRF protection.
 * Admin-only pages are enforced on the server.
+* PostgreSQL: the app signs in as `certverify_app`, an account that is not an administrator and
+  owns only its own database (`PUBLIC` access to the database is revoked). Its random password
+  lives only in `.env`. Error messages and reports show the URL with the password replaced by
+  `***`. The server listens on `127.0.0.1` unless you change PostgreSQL's settings.
 * Restore accepts only a validated backup:
   * known file names, with size and compression limits
   * matching SHA-256 hashes
-  * a database that passes SQLite's integrity check
+  * every table's row count and SHA-256 matching the manifest
+  * correct column types and lengths, and no orphan rows
   * a supported schema version and an active administrator
 * **Repository visibility:** this GitHub repository is currently **public**. Make it **private**
   before using the app with real students. This is free under *Settings → General → Change
@@ -325,7 +412,7 @@ The retention period is set in the app (*Admin → Settings*), not by an environ
 | Component | What we use | Cost |
 |---|---|---|
 | Language / web | Python 3.12+, Flask, Flask-WTF, Waitress | ₹0 (open source) |
-| Database | SQLite (one local file) via SQLAlchemy | ₹0 |
+| Database | SQLite (one local file), or self-hosted PostgreSQL 16 on the same PC, via SQLAlchemy Core | ₹0 |
 | Files | Local `data/uploads` folder | ₹0 |
 | OCR / images / PDF / QR | Tesseract, OpenCV, Pillow, pypdf, pypdfium2 | ₹0 |
 | Reports | openpyxl, reportlab | ₹0 |
@@ -342,7 +429,7 @@ None of these is needed today.
 
 | Upgrade | Why | Free alternative | Approx. cost |
 |---|---|---|---|
-| PostgreSQL | Many simultaneous users on a central server | Self-hosted PostgreSQL | ₹0 self-hosted; managed ≈ $15–50/month |
+| Managed (cloud) PostgreSQL | Database run by a provider | The self-hosted PostgreSQL already supported | ≈ $15–50/month, not needed |
 | Object storage | Servers without a persistent disk | Local disk / self-hosted MinIO | ≈ $0.02/GB/month |
 | College server / VPS | Access from anywhere | A college PC with `start_lan.bat` | VPS ≈ ₹400–1,500/month |
 | HTTPS | Needed once the app is reachable outside the LAN | Let's Encrypt (Caddy/certbot) | ₹0 |
@@ -366,4 +453,8 @@ be postponed.
 * **Names taken only from file names** are hints. A mismatch gives *Needs review*, not *Fake*.
 * **Windows:** the `.bat` scripts and Windows-specific code paths have been reviewed but **not yet
   run on a Windows machine**.
-* **Scale:** single-computer design. SQLite comfortably handles a department.
+* **Scale:** the built-in SQLite database comfortably handles a department, one writer at a time.
+  PostgreSQL allows many teachers and workers at once.
+* **Backups and migration load all rows into memory.** That is fine for a department (thousands of
+  certificates). Very large installations would need a streaming export.
+* **No HTTPS on the LAN.** Keep the app on a trusted college network.

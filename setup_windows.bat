@@ -83,6 +83,9 @@ echo   Setup finished.
 echo   To start: double-click "Start Certificate Verifier" on the desktop
 echo             (or start.bat in this folder). The browser opens by itself.
 echo   To stop:  close the black window, or double-click stop.bat.
+echo.
+echo   Department server: for PostgreSQL instead of the built-in
+echo   database, run setup_postgres.bat once - see README.
 echo  ============================================================
 echo.
 choice /C YN /M "  Start Certificate Verifier now"
